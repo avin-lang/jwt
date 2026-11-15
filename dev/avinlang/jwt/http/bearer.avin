@@ -5,7 +5,7 @@ module dev.avinlang.jwt.http
 // accepts, and answers every other request `401`.
 
 import avin.net.http.{ErrorPage, Handler, plainError, Response, ServerRequest}
-import dev.avinlang.jwt.Verifier
+import dev.avinlang.jwt.{Token, Verifier}
 
 // The token of an `Authorization` header of the `Bearer` scheme: the scheme in any case, one or more
 // spaces, and a token of the characters RFC 6750 § 2.1 allows, `=` only at its end. `None` where the
@@ -43,7 +43,9 @@ private refused(errors: ErrorPage, challenge: string) -> Response
 // with the challenge `WWW-Authenticate: Bearer`, as RFC 6750 § 3.1 asks of a request that tried no
 // bearer authentication; one whose token is missing, malformed or refused by the verifier, `401`
 // with `Bearer error="invalid_token"`. The answer's body is `errors`'s page for `401`, the plain
-// reason phrase unless another is given. Why a token was refused is not said to the client.
+// reason phrase unless another is given. Why a token was refused is not said to the client. The
+// handler receives the request carrying the verified `Token`, which it reads with
+// `request.value[Token]()`; a request that did not pass through `bearer` carries none.
 bearer(verifier: Verifier, errors: ErrorPage = plainError) -> @sendable (Handler) -> Handler =
   next -> request -> answered(verifier, errors, next, request)
 
@@ -52,5 +54,8 @@ private answered(verifier: Verifier, errors: ErrorPage, next: Handler, request: 
   val token = request.header("Authorization").flatMap(credentialsOf) match
     Some(t) -> t
     None -> return refused(errors, "Bearer")
-  if token.isEmpty || verifier.verify(token).isErr then return refused(errors, "Bearer error=\"invalid_token\"")
-  next(request)
+  if token.isEmpty then return refused(errors, "Bearer error=\"invalid_token\"")
+  val verified = verifier.verify(token) match
+    Ok(t) -> t
+    Err(_) -> return refused(errors, "Bearer error=\"invalid_token\"")
+  next(request.withValue(verified))

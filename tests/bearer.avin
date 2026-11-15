@@ -4,9 +4,10 @@ module tests
 // token, a route beside it that does not, and every way a request's credentials are refused with
 // the RFC 6750 challenge.
 import avin.net.http
-import avin.net.http.{Response, Route, Router, ServerRequest}
+import avin.net.http.{Handler, Response, Route, Router, ServerRequest}
 import avin.time.{epochSeconds, Instant}
-import dev.avinlang.jwt.{Claims, Signer, Verifier}
+import dev.avinlang.json.{JsonDecoder, JsonEncoder}
+import dev.avinlang.jwt.{Claims, Signer, Token, Verifier}
 import dev.avinlang.jwt.http.bearer
 
 val apiKey: Vector[byte] = "the server's secret, 32 bytes ok".bytes
@@ -95,6 +96,49 @@ errorPage()
   assertEq(r.header("WWW-Authenticate"), Some("Bearer"))
   val tea = bearer(apiVerifier(), _ -> Response.text(418, "teapot"))(_ -> Response.text(200, "in"))(ServerRequest("GET", "/x"))
   assertEq((tea.status, tea.text), (401, "teapot"))
+
+data Session(name: string, role: string) derives JsonEncoder, JsonDecoder
+
+data TraceId(value: string)
+
+// A middleware of another package's kind: hands on a value of its own type.
+tracing(next: Handler) -> Handler = r -> next(r.withValue(TraceId("t-1")))
+
+// Describes what the handler finds on its request: the token's subject and custom claims, and a trace id.
+whoami(r: ServerRequest) -> Response = r.value[Token]() match
+  Some(t) -> Response.text(200, s"${t.claims.subject.get} ${t.custom[Session]().ok.get.role} ${r.value[TraceId]().map(i -> i.value)}")
+  None -> Response.text(500, "no token")
+
+// What a handler outside `bearer` finds.
+outside(r: ServerRequest) -> Response = Response.text(200, s"${r.value[Token]().nonEmpty}")
+
+@test("a handler behind bearer reads the verified token, subject and custom claims, over a real connection")
+handlerReadsToken()
+  val router = Router(
+    [Route.get("/open", outside)] ++ Route.group(
+      "/api",
+      [Route.get("/whoami", whoami)],
+      next -> bearer(apiVerifier())(tracing(next))
+    )
+  )
+  val server = http.serve("127.0.0.1", 0, router.handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  val token = Signer(apiKey).sign(Claims(subject = Some("ada"), audience = ["api"], expires = Some(epochSeconds(2000))), Session("ada", "admin"))
+  val inside = http.get(base + "/api/whoami", [("Authorization", "Bearer " + token)]).ok.get
+  assertEq((inside.status, inside.text), (200, "ada admin Some(t-1)"))
+  assertEq(http.get(base + "/open", [("Authorization", "Bearer " + token)]).ok.get.text, "false")
+  assertEq(http.get(base + "/api/whoami").ok.get.status, 401)
+
+@test("bearer and another middleware hand on their values side by side, in either order")
+valuesSideBySide()
+  val token = Signer(apiKey).sign(Claims(subject = Some("ada"), audience = ["api"], expires = Some(epochSeconds(2000))), Session("ada", "admin"))
+  val request = ServerRequest("GET", "/x", Vector(("Authorization", "Bearer " + token)))
+  val a = bearer(apiVerifier())(tracing(whoami))(request)
+  assertEq(a.text, "ada admin Some(t-1)")
+  val b = tracing(bearer(apiVerifier())(whoami))(request)
+  assertEq(b.text, "ada admin Some(t-1)")
+  assertEq(whoami(request).status, 500)
 
 @test("bearer guards a request served over a real connection")
 served()

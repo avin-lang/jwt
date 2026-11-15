@@ -160,26 +160,40 @@ the verifier accepts (RFC 6750). The scheme is matched in any case. Every other 
 - a `Bearer` header whose token is missing, malformed or refused:
   `WWW-Authenticate: Bearer error="invalid_token"`. Why it was refused is not told to the client.
 
+The handler is given the request carrying the verified `Token`: `request.value[Token]()` is `Some` of
+it behind `bearer` and `None` outside, and `token.claims` and `token.custom[C]()` read it as above.
+
 ```avin
 import avin.net.http
-import avin.net.http.{Response, Route, Router}
-import dev.avinlang.jwt.Verifier
+import avin.net.http.{Response, Route, Router, ServerRequest}
+import dev.avinlang.jwt.{Claims, Signer, Token, Verifier}
 import dev.avinlang.jwt.http.bearer
 
+// Greets the subject of the token `bearer` verified.
+me(r: ServerRequest) -> Response = r.value[Token]() match
+  Some(t) -> Response.text(200, s"hello, ${t.claims.subject.get}")
+  None -> Response.text(500, "outside bearer")
+
 main()
-  val verifier = Verifier("a secret of at least thirty-two bytes".bytes, issuer = Some("auth.example"))
+  val secret = "a secret of at least thirty-two bytes".bytes
   val router = Router(
     [Route.get("/health", _ -> Response.text(200, "ok"))] ++ Route.group(
       "/api",
-      [Route.get("/me", _ -> Response.text(200, "you are in"))],
-      bearer(verifier)
+      [Route.get("/me", me)],
+      bearer(Verifier(secret, requireExpiry = false))
     )
   )
   val server = http.serve("127.0.0.1", 0, router.handle).ok.get
-  val r = http.get(s"http://127.0.0.1:${server.port()}/api/me").ok.get
-  println(s"${r.status} ${r.header("WWW-Authenticate")}")  // 401 Some(Bearer)
+  val base = s"http://127.0.0.1:${server.port()}"
+  val none = http.get(base + "/api/me").ok.get
+  println(s"${none.status} ${none.header("WWW-Authenticate")}")  // 401 Some(Bearer)
+  val token = Signer(secret).sign(Claims(subject = Some("ada")))
+  val inside = http.get(base + "/api/me", [("Authorization", "Bearer " + token)]).ok.get
+  println(inside.text)  // hello, ada
   server.shutdown()
 ```
+
+Design decisions are recorded in [docs/decisions.md](docs/decisions.md).
 
 ## Tests
 

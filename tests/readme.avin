@@ -3,10 +3,10 @@ module tests
 // The README's examples: a token signed and verified, the clock, leeway and audience checks, a
 // program's own claims, and the bearer middleware answering a request with no token.
 import avin.net.http
-import avin.net.http.{Response, Route, Router}
+import avin.net.http.{Response, Route, Router, ServerRequest}
 import avin.time.{epochSeconds, hours, now, seconds}
 import dev.avinlang.json.{JsonDecoder, JsonEncoder, JsonKey}
-import dev.avinlang.jwt.{Claims, Expired, Signer, Verifier, WrongAudience}
+import dev.avinlang.jwt.{Claims, Expired, Signer, Token, Verifier, WrongAudience}
 import dev.avinlang.jwt.http.bearer
 
 val readmeSecret: Vector[byte] = "a secret of at least thirty-two bytes".bytes
@@ -36,20 +36,24 @@ readmeCustom()
   assertEq(Verifier(readmeSecret).verifyAs[ReadmeSession](token), Ok(ReadmeSession("ada", ["admin"])))
   assertEq(Verifier(readmeSecret).verifyAs[ReadmeSession](token).toString(), "Ok(ReadmeSession(ada, [admin]))")
 
-@test("the README's server: a request with no token is answered 401 with the Bearer challenge")
+readmeMe(r: ServerRequest) -> Response = r.value[Token]() match
+  Some(t) -> Response.text(200, s"hello, ${t.claims.subject.get}")
+  None -> Response.text(500, "outside bearer")
+
+@test("the README's server: no token is 401 with the Bearer challenge, a token reaches the handler")
 readmeServer()
-  val verifier = Verifier(readmeSecret, issuer = Some("auth.example"))
   val router = Router(
     [Route.get("/health", _ -> Response.text(200, "ok"))] ++ Route.group(
       "/api",
-      [Route.get("/me", _ -> Response.text(200, "you are in"))],
-      bearer(verifier)
+      [Route.get("/me", readmeMe)],
+      bearer(Verifier(readmeSecret, requireExpiry = false))
     )
   )
   val server = http.serve("127.0.0.1", 0, router.handle).ok.get
   defer server.shutdown()
-  val r = http.get(s"http://127.0.0.1:${server.port()}/api/me").ok.get
-  assertEq(s"${r.status} ${r.header("WWW-Authenticate")}", "401 Some(Bearer)")
-  val signed = Signer(readmeSecret).sign(Claims(issuer = Some("auth.example"), expires = Some(now() + hours(1))))
-  val inside = http.get(s"http://127.0.0.1:${server.port()}/api/me", [("Authorization", "Bearer " + signed)]).ok.get
-  assertEq((inside.status, inside.text), (200, "you are in"))
+  val base = s"http://127.0.0.1:${server.port()}"
+  val none = http.get(base + "/api/me").ok.get
+  assertEq(s"${none.status} ${none.header("WWW-Authenticate")}", "401 Some(Bearer)")
+  val token = Signer(readmeSecret).sign(Claims(subject = Some("ada")))
+  val inside = http.get(base + "/api/me", [("Authorization", "Bearer " + token)]).ok.get
+  assertEq(inside.text, "hello, ada")
