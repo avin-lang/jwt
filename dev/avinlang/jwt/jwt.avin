@@ -1,0 +1,308 @@
+module dev.avinlang.jwt
+
+// JSON Web Tokens (RFC 7519) in the compact form of a JSON Web Signature (RFC 7515): a header and a
+// set of claims, each a JSON object written in base64url, joined by `.` and followed by the MAC of
+// the two. A `Signer` makes tokens and a `Verifier` reads them back, checking the signature with a
+// comparison that takes the same time wherever the bytes differ, then the registered claims against
+// its clock. The algorithms are HMAC with SHA-256 and with SHA-512; a token naming any other, `none`
+// among them, is refused, and so is one naming an algorithm the verifier was not given, so a token
+// cannot choose how it is checked.
+
+import avin.crypto.{constantTimeEquals, hmacSha256, hmacSha512}
+import avin.encoding.{DecodeError, fromBase64Url, toBase64Url}
+import avin.time.{Duration, epochMicros, epochSeconds, Instant, now, seconds}
+import dev.avinlang.json
+import dev.avinlang.json.{Arr, Json, JsonDecoder, JsonEncoder, JsonError, Long, Obj, Real, Str}
+
+// A signing algorithm: HMAC over SHA-256, `HS256`, or over SHA-512, `HS512`, as RFC 7518 names them.
+data Algorithm
+  HS256
+  HS512
+
+impl Algorithm
+  // The algorithm's name in a token's header.
+  name -> string = self match
+    HS256 -> "HS256"
+    HS512 -> "HS512"
+
+  // The least key length in bytes RFC 7518 allows: the size of the hash's output.
+  minKeyBytes -> int = self match
+    HS256 -> 32
+    HS512 -> 64
+
+  // The MAC of `input` under `key`.
+  mac(key: Vector[byte], input: string) -> Vector[byte] = self match
+    HS256 -> hmacSha256(key, input.bytes)
+    HS512 -> hmacSha512(key, input.bytes)
+
+// The algorithm a header names, where it is one of these.
+private algorithmNamed(name: string) -> Option[Algorithm]
+algorithmNamed("HS256") = Some(HS256)
+algorithmNamed("HS512") = Some(HS512)
+algorithmNamed(_) = None
+
+// One of a token's three parts, which an error names.
+data Segment
+  Header
+  Payload
+  Signature
+
+impl Segment
+  // The part's name: `header`, `payload` or `signature`.
+  name -> string = self match
+    Header -> "header"
+    Payload -> "payload"
+    Signature -> "signature"
+
+impl Display for Segment
+  display(out: Writer, spec: FormatSpec) = out.writeField(name, spec)
+
+// Why a token is refused.
+data JwtError
+  // The token is not three base64url parts joined by `.`, or its header or payload is not the
+  // JSON object it must be: `reason` says which.
+  Malformed(reason: string)
+  // A part is not base64url without padding.
+  BadBase64(segment: Segment, error: DecodeError)
+  // The header or the payload is not JSON, or the payload is not a value of the type it was decoded
+  // as.
+  BadJson(segment: Segment, error: JsonError)
+  // The signature is not the one the key makes.
+  BadSignature
+  // The header names an algorithm this verifier does not check with: `none`, one it does not know,
+  // or one it was not given.
+  UnsupportedAlgorithm(alg: string)
+  // A registered claim holds a value of the wrong kind: an `exp` that is not a number, an `aud` that
+  // is neither a string nor an array of strings.
+  BadClaim(name: string)
+  // A claim the verifier requires is absent.
+  MissingClaim(name: string)
+  // The time is at or past `exp`, the leeway allowed.
+  Expired(expires: Instant)
+  // The time is before `nbf`, the leeway allowed.
+  NotYetValid(notBefore: Instant)
+  // The issuer is not the one the verifier wants: `found` is the token's, `None` where it has none.
+  WrongIssuer(found: Option[string])
+  // The audience does not name the verifier's, or names one where the verifier has none: `found` is
+  // the token's.
+  WrongAudience(found: Vector[string])
+
+impl Error for JwtError
+  // A sentence saying what is wrong, for a log; it never holds the key.
+  message -> string = self match
+    Malformed(reason) -> s"a malformed token: $reason"
+    BadBase64(segment, error) -> s"the token's $segment is not base64url: ${error.message}"
+    BadJson(segment, error) -> s"the token's $segment is not the JSON it must be: $error"
+    BadSignature -> "the token's signature does not match"
+    UnsupportedAlgorithm(alg) -> s"the token's algorithm `$alg` is not accepted"
+    BadClaim(name) -> s"the token's claim `$name` holds a value of the wrong kind"
+    MissingClaim(name) -> s"the token has no claim `$name`"
+    Expired(at) -> s"the token expired at $at"
+    NotYetValid(at) -> s"the token is not valid before $at"
+    WrongIssuer(found) -> s"the token's issuer ${found.getOrElse("(none)")} is not the one accepted"
+    WrongAudience(found) -> s"the token's audience [${found.mkString(", ")}] does not name this one"
+
+  cause -> Option[Error] = self match
+    BadBase64(_, error) -> Some(error)
+    BadJson(_, error) -> Some(error)
+    _ -> None
+
+impl Display for JwtError
+  display(out: Writer, spec: FormatSpec) = out.writeField(message, spec)
+
+// The registered claims of RFC 7519 § 4.1: `iss`, `sub`, `aud`, `exp`, `nbf`, `iat` and `jti`. A time
+// is an `Instant`, written in a token as whole seconds since 1970, a fraction of a second dropped.
+// An audience of one is written as a string and of several as an array; one written either way is
+// read as the `Vector` of its names.
+data Claims(
+    issuer: Option[string] = None,
+    subject: Option[string] = None,
+    audience: Vector[string] = Vector.empty[string](),
+    expires: Option[Instant] = None,
+    notBefore: Option[Instant] = None,
+    issuedAt: Option[Instant] = None,
+    id: Option[string] = None
+)
+
+// The names of the registered claims, as a token writes them.
+private val registeredNames: Vector[string] = ["iss", "sub", "aud", "exp", "nbf", "iat", "jti"]
+
+// A token that verified: its header, its registered claims, and its whole payload, which holds the
+// program's own claims beside the registered ones.
+data Token(header: Json, claims: Claims, payload: Json)
+
+impl Token
+  // The payload decoded as a `C`, by `C`'s decoder: a type derived with `derives JsonDecoder` reads
+  // the members its fields name and passes over the others, the registered claims among them.
+  custom[C: JsonDecoder]() -> Result[C, JwtError] = json.decode[C](payload.render).mapErr(e -> BadJson(Payload, e))
+
+// The greatest number of seconds from 1970 an `Instant` holds.
+private val maxSeconds: long = long.MaxValue / 1000000
+
+// A NumericDate, seconds since 1970 written as any JSON number, as an instant; `None` where it is not
+// a number or lies beyond what an instant holds.
+private instantOf(value: Json) -> Option[Instant] = value match
+  Long(n) -> if -maxSeconds <= n <= maxSeconds then Some(epochSeconds(n)) else None
+  Real(x) -> if -real(maxSeconds) <= x <= real(maxSeconds) then Some(epochMicros(long(x * 1000000.0))) else None
+  _ -> None
+
+// The payload's string claim `name`, `None` where it is absent.
+private stringClaim(payload: Json, name: string) -> Result[Option[string], JwtError] = payload.get(name) match
+  None -> Ok(None)
+  Some(Str(s)) -> Ok(Some(s))
+  Some(_) -> Err(BadClaim(name))
+
+// The payload's time claim `name`, `None` where it is absent.
+private timeClaim(payload: Json, name: string) -> Result[Option[Instant], JwtError] = payload.get(name) match
+  None -> Ok(None)
+  Some(value) -> instantOf(value) match
+    Some(at) -> Ok(Some(at))
+    None -> Err(BadClaim(name))
+
+// The payload's audience: a string, an array of strings, or none.
+private audienceClaim(payload: Json) -> Result[Vector[string], JwtError] = payload.get("aud") match
+  None -> Ok(Vector.empty[string]())
+  Some(Str(s)) -> Ok([s])
+  Some(Arr(items)) ->
+    val names = Buffer[string]()
+    for item in items
+      item match
+        Str(s) -> names.addOne(s)
+        _ -> return Err(BadClaim("aud"))
+    Ok(names.toVector)
+  Some(_) -> Err(BadClaim("aud"))
+
+// The registered claims a payload holds.
+private claimsOf(payload: Json) -> Result[Claims, JwtError] = Ok(
+  Claims(
+    stringClaim(payload, "iss")?,
+    stringClaim(payload, "sub")?,
+    audienceClaim(payload)?,
+    timeClaim(payload, "exp")?,
+    timeClaim(payload, "nbf")?,
+    timeClaim(payload, "iat")?,
+    stringClaim(payload, "jti")?
+  )
+)
+
+// The JSON object a part writes; a member written twice is refused, so no reader of the token can
+// take a different one of the two than the verifier did.
+private objectOf(segment: Segment, text: string) -> Result[Json, JwtError]
+  val bytes = fromBase64Url(text).mapErr(e -> BadBase64(segment, e))?
+  val value = json.parse(bytes.toArray()).mapErr(e -> BadJson(segment, e))?
+  val members = value match
+    Obj(members) -> members
+    _ -> return Err(Malformed(s"the $segment is not a JSON object"))
+  val seen = Buffer[string]()
+  for (name, _) in members
+    if seen.contains(name) then return Err(Malformed(s"the $segment writes `$name` twice"))
+    seen.addOne(name)
+  Ok(value)
+
+// `key` checked against `algorithm`: RFC 7518 requires a key at least as long as the hash's output.
+private checkKey(key: Vector[byte], algorithm: Algorithm)
+  if key.length < algorithm.minKeyBytes
+    fail(s"an ${algorithm.name} key of ${key.length} bytes: it is at least ${algorithm.minKeyBytes}")
+
+// Makes tokens signed with `key` by `algorithm`. A key shorter than the algorithm's hash output, 32
+// bytes for `HS256` and 64 for `HS512`, traps as the signer is made.
+class Signer(private val key: Vector[byte], val algorithm: Algorithm = HS256): Sendable
+  checkKey(key, algorithm)
+
+  // A token of `claims`: the header `{"alg":…,"typ":"JWT"}` and a payload of the claims that are
+  // set, in the order `iss`, `sub`, `aud`, `exp`, `nbf`, `iat`, `jti`.
+  sign(claims: Claims) -> string = signed(registered(claims).toVector)
+
+  // A token of `claims` and of `custom`'s members, by `custom`'s encoder, after them. `custom` must
+  // encode as a JSON object, and may hold a registered claim that `claims` leaves unset, which is
+  // then read back as that claim; one that both set traps, as does a value encoding as anything but
+  // an object.
+  sign[C: JsonEncoder](claims: Claims, custom: C) -> string
+    val members = registered(claims)
+    val extra = json.parse(json.encode(custom)) match
+      Ok(Obj(extra)) -> extra
+      _ -> fail("custom claims are encoded as a JSON object")
+    for (name, value) in extra
+      if members.exists(m -> m.0 == name) then fail(s"the claim `$name` is set by both the claims and the custom claims")
+      members.addOne((name, value))
+    signed(members.toVector)
+
+  // The token of the header and the payload `members`.
+  private signed(members: Vector[(string, Json)]) -> string
+    val header = Json.obj(("alg", Json.str(algorithm.name)), ("typ", Json.str("JWT")))
+    val input = toBase64Url(header.render) + "." + toBase64Url(Obj(members).render)
+    input + "." + toBase64Url(algorithm.mac(key, input))
+
+  // The members `claims` sets.
+  private registered(claims: Claims) -> Buffer[(string, Json)]
+    val out = Buffer[(string, Json)]()
+    if claims.issuer is Some(s) then out.addOne(("iss", Json.str(s)))
+    if claims.subject is Some(s) then out.addOne(("sub", Json.str(s)))
+    if claims.audience.length == 1 then out.addOne(("aud", Json.str(claims.audience(0))))
+    elif claims.audience.length > 1 then out.addOne(("aud", Arr(claims.audience.map(a -> Json.str(a)))))
+    if claims.expires is Some(t) then out.addOne(("exp", Json.num(t.epochSeconds)))
+    if claims.notBefore is Some(t) then out.addOne(("nbf", Json.num(t.epochSeconds)))
+    if claims.issuedAt is Some(t) then out.addOne(("iat", Json.num(t.epochSeconds)))
+    if claims.id is Some(s) then out.addOne(("jti", Json.str(s)))
+    out
+
+// Reads tokens signed with `key` by one of `algorithms`. A token is accepted where its header names
+// one of them, its signature is the key's, and its registered claims hold at the time `clock`
+// answers: before `exp` and not before `nbf`, each with `leeway` either way for clocks that differ;
+// `iss` equal to `issuer` where one is given; and `aud` naming `audience` where one is given, and
+// absent where none is, as RFC 7519 § 4.1.3 requires. With `requireExpiry`, a token without `exp`
+// is refused. A key shorter than an algorithm's hash output, an empty `algorithms`, or a negative
+// `leeway` traps as the verifier is made.
+class Verifier(
+    private val key: Vector[byte],
+    val algorithms: Vector[Algorithm] = [HS256],
+    val issuer: Option[string] = None,
+    val audience: Option[string] = None,
+    val leeway: Duration = seconds(0),
+    val requireExpiry: bool = true,
+    private val clock: @sendable () -> Instant = now
+): Sendable
+  if algorithms.isEmpty then fail("a verifier accepts at least one algorithm")
+  for a in algorithms
+    checkKey(key, a)
+  if leeway.isNegative then fail(s"a leeway of $leeway: it is not negative")
+
+  // The token `text` verified, or the first thing wrong with it. The header is read first and its
+  // algorithm checked, then the signature, and only then the payload, so nothing of a payload whose
+  // signature is wrong is ever looked at.
+  verify(text: string) -> Result[Token, JwtError]
+    val parts = text.split(".")
+    if parts.length != 3 then return Err(Malformed(s"a token is three parts joined by `.`, and this has ${parts.length}"))
+    val header = objectOf(Header, parts(0))?
+    val alg = header.get("alg") match
+      Some(Str(name)) -> name
+      Some(_) -> return Err(Malformed("the header's `alg` is not a string"))
+      None -> return Err(Malformed("the header has no `alg`"))
+    val algorithm = algorithmNamed(alg) match
+      Some(a) if algorithms.contains(a) -> a
+      _ -> return Err(UnsupportedAlgorithm(alg))
+    if header.has("crit") then return Err(Malformed("the header's `crit` names extensions this verifier does not know"))
+    val signature = fromBase64Url(parts(2)).mapErr(e -> BadBase64(Signature, e))?
+    if !constantTimeEquals(algorithm.mac(key, parts(0) + "." + parts(1)), signature) then return Err(BadSignature)
+    val payload = objectOf(Payload, parts(1))?
+    val claims = claimsOf(payload)?
+    checked(claims)?
+    Ok(Token(header, claims, payload))
+
+  // The token `text` verified and its payload decoded as a `C`, as `verify` and then `Token.custom`.
+  verifyAs[C: JsonDecoder](text: string) -> Result[C, JwtError] = verify(text)?.custom[C]()
+
+  // The registered claims checked against the clock, the issuer and the audience.
+  private checked(claims: Claims) -> Result[unit, JwtError]
+    val at = clock()
+    claims.expires match
+      Some(exp) -> if at - leeway >= exp then return Err(Expired(exp))
+      None -> if requireExpiry then return Err(MissingClaim("exp"))
+    if claims.notBefore is Some(nbf)
+      if at + leeway < nbf then return Err(NotYetValid(nbf))
+    if issuer is Some(want)
+      if claims.issuer != Some(want) then return Err(WrongIssuer(claims.issuer))
+    audience match
+      Some(want) -> if !claims.audience.contains(want) then return Err(WrongAudience(claims.audience))
+      None -> if claims.audience.nonEmpty then return Err(WrongAudience(claims.audience))
+    Ok(())

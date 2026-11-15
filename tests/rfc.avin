@@ -1,0 +1,79 @@
+module tests
+
+// RFC 7515 Appendix A.1, the HS256 example: the token verifies with its key at a time before its
+// `exp`, its claims read back, and each part altered by one character is refused.
+import avin.encoding.fromBase64Url
+import avin.time.{epochSeconds, Instant}
+import dev.avinlang.json.{Json, JsonDecoder, JsonKey}
+import dev.avinlang.jwt.{BadBase64, BadJson, BadSignature, Claims, Expired, Header, Malformed, Payload, Signature, Verifier}
+
+// The key of A.1, its JWK's `k`.
+rfcKey() -> Vector[byte] = fromBase64Url("AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow").ok.get
+
+val rfcHeader = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9"
+val rfcPayload = "eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ"
+val rfcSignature = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+val rfcToken = rfcHeader + "." + rfcPayload + "." + rfcSignature
+
+// A clock stopped at `seconds` since 1970.
+at(seconds: long) -> @sendable () -> Instant = () -> epochSeconds(seconds)
+
+// A verifier of A.1's key at a second before its `exp`.
+rfcVerifier() -> Verifier = Verifier(rfcKey(), clock = at(1300819379))
+
+data Root(@JsonKey("http://example.com/is_root") isRoot: bool, iss: string) derives JsonDecoder
+
+// `text` with its character at `i` replaced by the next one of the alphabet, so it stays base64url.
+altered(text: string, i: int) -> string
+  val c = text.slice(i, i + 1)
+  val next = if c == "A" then "B" else "A"
+  text.slice(0, i) + next + text.slice(i + 1, text.byteLength)
+
+@test("the RFC 7515 A.1 token verifies, and its claims and header read back")
+rfcVerifies()
+  val token = rfcVerifier().verify(rfcToken).ok.get
+  assertEq(token.claims, Claims(issuer = Some("joe"), expires = Some(epochSeconds(1300819380))))
+  assertEq(token.header.get("typ"), Some(Json.str("JWT")))
+  assertEq(token.header.get("alg"), Some(Json.str("HS256")))
+  assertEq(token.payload.get("http://example.com/is_root"), Some(Json.Bool(true)))
+  assertEq(token.custom[Root](), Ok(Root(true, "joe")))
+  assertEq(rfcVerifier().verifyAs[Root](rfcToken), Ok(Root(true, "joe")))
+
+@test("the A.1 token expires at its exp, to the second")
+rfcExpires()
+  assertEq(Verifier(rfcKey(), clock = at(1300819380)).verify(rfcToken).err, Some(Expired(epochSeconds(1300819380))))
+  assertEq(Verifier(rfcKey(), clock = at(1600000000)).verify(rfcToken).err, Some(Expired(epochSeconds(1300819380))))
+
+@test("a tampered header, payload or signature is refused")
+tampered()
+  val v = rfcVerifier()
+  // A header changed but still JSON: `typ` spelled with a different case of its value.
+  val header2 = "eyJ0eXAiOiJqd3QiLA0KICJhbGciOiJIUzI1NiJ9"
+  assertEq(v.verify(header2 + "." + rfcPayload + "." + rfcSignature).err, Some(BadSignature))
+  // A payload changed but still JSON: `"iss":"jon"`.
+  val payload2 = "eyJpc3MiOiJqb24iLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ"
+  assertEq(v.verify(rfcHeader + "." + payload2 + "." + rfcSignature).err, Some(BadSignature))
+  // Every character of the signature, altered in turn.
+  for i in 0 ..< rfcSignature.byteLength - 1
+    assertEq(v.verify(rfcHeader + "." + rfcPayload + "." + altered(rfcSignature, i)).err, Some(BadSignature))
+  // A signature cut short, and one a byte longer.
+  assertEq(v.verify(rfcHeader + "." + rfcPayload + "." + rfcSignature.slice(0, 40)).err, Some(BadSignature))
+  assertEq(v.verify(rfcHeader + "." + rfcPayload + "." + rfcSignature + "AAAA").err, Some(BadSignature))
+  assertEq(v.verify(rfcHeader + "." + rfcPayload + ".").err, Some(BadSignature))
+  // The right signature under another key.
+  val other = Verifier(rfcKey().map(b -> byte(int(b) ^ 1)), clock = at(1300819379))
+  assertEq(other.verify(rfcToken).err, Some(BadSignature))
+
+@test("an altered payload character is caught by the signature before the payload is read")
+payloadNeverReadUnsigned()
+  val v = rfcVerifier()
+  for i in 0 ..< rfcPayload.byteLength - 1
+    v.verify(rfcHeader + "." + altered(rfcPayload, i) + "." + rfcSignature).err match
+      Some(BadSignature) -> ()
+      other -> fail(s"payload character $i altered: $other")
+
+@test("an altered header character is refused, by its JSON or its signature")
+headerAltered()
+  val v = rfcVerifier()
+  for i in 0 ..< rfcHeader.byteLength - 1
+    assert(v.verify(altered(rfcHeader, i) + "." + rfcPayload + "." + rfcSignature).isErr)

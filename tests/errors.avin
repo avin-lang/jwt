@@ -1,0 +1,295 @@
+module tests
+
+// Every way a token is refused, each with its own error: the shape of the token, its base64url, its
+// JSON, its header's algorithm, its signature, the kinds of its registered claims, and the claims
+// checked against the clock, the issuer and the audience. Tokens here are made by hand, signed with
+// the right key, so each one fails at the one fault it was made with.
+import avin.crypto.{hmacSha256, hmacSha512}
+import avin.encoding.{BadCharacter, BadPadding, toBase64Url, Truncated}
+import avin.time.{epochMicros, epochSeconds, Instant, seconds}
+import dev.avinlang.json.JsonDecoder
+import dev.avinlang.jwt.{
+  Algorithm,
+  BadBase64,
+  BadClaim,
+  BadJson,
+  BadSignature,
+  Claims,
+  Expired,
+  Header,
+  HS256,
+  HS512,
+  JwtError,
+  Malformed,
+  MissingClaim,
+  NotYetValid,
+  Payload,
+  Signature,
+  Signer,
+  UnsupportedAlgorithm,
+  Verifier,
+  WrongAudience,
+  WrongIssuer
+}
+
+val key: Vector[byte] = "0123456789abcdef0123456789abcdef".bytes
+val longKey: Vector[byte] = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".bytes
+
+// A clock stopped at `n` seconds since 1970.
+clockAt(n: long) -> @sendable () -> Instant = () -> epochSeconds(n)
+
+// A token of the header and payload texts as given, signed by HS256 with `key` over their base64url.
+forge(header: string, payload: string) -> string = forgeRaw(toBase64Url(header), toBase64Url(payload))
+
+// As `forge`, the two parts given already encoded.
+forgeRaw(header: string, payload: string) -> string
+  val input = header + "." + payload
+  input + "." + toBase64Url(hmacSha256(key, input.bytes))
+
+val hs256 = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"
+
+// A token of the payload text under the usual header.
+withPayload(payload: string) -> string = forge(hs256, payload)
+
+// The error verifying `token` with a verifier that requires no `exp`, at second 1000.
+errorOf(token: string) -> Option[JwtError] = Verifier(key, requireExpiry = false, clock = clockAt(1000)).verify(token).err
+
+@test("a token that is not three parts joined by . is malformed")
+shapes()
+  val v = Verifier(key)
+  assertEq(v.verify("").err, Some(Malformed("a token is three parts joined by `.`, and this has 1")))
+  assertEq(v.verify("abc").err, Some(Malformed("a token is three parts joined by `.`, and this has 1")))
+  assertEq(v.verify("a.b").err, Some(Malformed("a token is three parts joined by `.`, and this has 2")))
+  assertEq(v.verify("a.b.c.d").err, Some(Malformed("a token is three parts joined by `.`, and this has 4")))
+  assertEq(v.verify(withPayload("{}") + ".").err, Some(Malformed("a token is three parts joined by `.`, and this has 4")))
+
+@test("a part that is not unpadded base64url is BadBase64, naming the part")
+badBase64()
+  assertEq(errorOf("e30=.e30.AAAA"), Some(BadBase64(Header, BadPadding(3))))
+  assertEq(errorOf("e3 0.e30.AAAA"), Some(BadBase64(Header, BadCharacter(2))))
+  assertEq(errorOf("e+0.e30.AAAA"), Some(BadBase64(Header, BadCharacter(1))))
+  // A signature in the padded or the standard alphabet.
+  val good = withPayload("{}")
+  val unsigned = good.slice(0, good.lastIndexOf("."))
+  assertEq(errorOf(unsigned + ".AAAA="), Some(BadBase64(Signature, BadPadding(4))))
+  assertEq(errorOf(unsigned + ".AB/C"), Some(BadBase64(Signature, BadCharacter(2))))
+  assertEq(errorOf(unsigned + ".A"), Some(BadBase64(Signature, Truncated(1))))
+  // The signature covers the payload's text as written, so a payload that is not base64url is
+  // found after the signature holds.
+  assertEq(errorOf(forgeRaw(toBase64Url(hs256), "e30=")), Some(BadBase64(Payload, BadPadding(3))))
+  assertEq(errorOf(forgeRaw(toBase64Url(hs256), "é")), Some(BadBase64(Payload, BadCharacter(0))))
+
+@test("a header or payload that is not a JSON object is refused, and so is a member written twice")
+badJson()
+  assert(errorOf(forge("not json", "{}")) is Some(BadJson(Header, _)))
+  assert(errorOf(forge("", "{}")) is Some(BadJson(Header, _)))
+  assert(errorOf(forge(hs256, "{\"sub\":")) is Some(BadJson(Payload, _)))
+  assert(errorOf(forgeRaw(toBase64Url(hs256), "")) is Some(BadJson(Payload, _)))
+  assertEq(errorOf(forge("[\"HS256\"]", "{}")), Some(Malformed("the header is not a JSON object")))
+  assertEq(errorOf(forge("\"HS256\"", "{}")), Some(Malformed("the header is not a JSON object")))
+  assertEq(errorOf(withPayload("[]")), Some(Malformed("the payload is not a JSON object")))
+  assertEq(errorOf(withPayload("null")), Some(Malformed("the payload is not a JSON object")))
+  assertEq(errorOf(forge("{\"alg\":\"HS256\",\"alg\":\"none\"}", "{}")), Some(Malformed("the header writes `alg` twice")))
+  assertEq(errorOf(withPayload("{\"sub\":\"a\",\"sub\":\"b\"}")), Some(Malformed("the payload writes `sub` twice")))
+
+@test("a header with no alg, or a non-string alg, is malformed; a crit header is refused")
+badHeader()
+  assertEq(errorOf(forge("{\"typ\":\"JWT\"}", "{}")), Some(Malformed("the header has no `alg`")))
+  assertEq(errorOf(forge("{}", "{}")), Some(Malformed("the header has no `alg`")))
+  assertEq(errorOf(forge("{\"alg\":256}", "{}")), Some(Malformed("the header's `alg` is not a string")))
+  assertEq(errorOf(forge("{\"alg\":null}", "{}")), Some(Malformed("the header's `alg` is not a string")))
+  assertEq(
+    errorOf(forge("{\"alg\":\"HS256\",\"crit\":[\"exp\"]}", "{}")),
+    Some(Malformed("the header's `crit` names extensions this verifier does not know"))
+  )
+
+@test("alg none, an unknown algorithm, and one in another case are refused before the signature")
+algNone()
+  // The classic attack: alg none and no signature at all.
+  val none = toBase64Url("{\"alg\":\"none\",\"typ\":\"JWT\"}") + "." + toBase64Url("{\"sub\":\"admin\"}") + "."
+  assertEq(errorOf(none), Some(UnsupportedAlgorithm("none")))
+  assertEq(errorOf(forge("{\"alg\":\"none\"}", "{}")), Some(UnsupportedAlgorithm("none")))
+  assertEq(errorOf(forge("{\"alg\":\"None\"}", "{}")), Some(UnsupportedAlgorithm("None")))
+  assertEq(errorOf(forge("{\"alg\":\"hs256\"}", "{}")), Some(UnsupportedAlgorithm("hs256")))
+  assertEq(errorOf(forge("{\"alg\":\"HS384\"}", "{}")), Some(UnsupportedAlgorithm("HS384")))
+  assertEq(errorOf(forge("{\"alg\":\"RS256\"}", "{}")), Some(UnsupportedAlgorithm("RS256")))
+  assertEq(errorOf(forge("{\"alg\":\"\"}", "{}")), Some(UnsupportedAlgorithm("")))
+
+@test("an algorithm the verifier was not given is refused even when its signature is right")
+algorithmConfusion()
+  val hs512 = Signer(longKey, HS512).sign(Claims(subject = Some("ada")))
+  val v256 = Verifier(longKey, requireExpiry = false)
+  assertEq(v256.verify(hs512).err, Some(UnsupportedAlgorithm("HS512")))
+  val v512 = Verifier(longKey, [HS512], requireExpiry = false)
+  assertEq(v512.verify(hs512).map(t -> t.claims.subject), Ok(Some("ada")))
+  val hs256Token = Signer(longKey).sign(Claims(subject = Some("ada")))
+  assertEq(v512.verify(hs256Token).err, Some(UnsupportedAlgorithm("HS256")))
+  // Both given: each verifies by its own algorithm.
+  val both = Verifier(longKey, [HS256, HS512], requireExpiry = false)
+  assert(both.verify(hs512).isOk)
+  assert(both.verify(hs256Token).isOk)
+  // An HS512 header over an HS256 MAC is a bad signature, not a pass.
+  val parts = hs256Token.split(".")
+  val relabelled = toBase64Url("{\"alg\":\"HS512\",\"typ\":\"JWT\"}") + "." + parts(1) + "." + parts(2)
+  assertEq(both.verify(relabelled).err, Some(BadSignature))
+
+@test("a signature made with an HS512 key over the HS256 input is a bad signature")
+wrongMac()
+  val input = toBase64Url(hs256) + "." + toBase64Url("{}")
+  assertEq(errorOf(input + "." + toBase64Url(hmacSha512(key, input.bytes))), Some(BadSignature))
+  assertEq(errorOf(input + "." + toBase64Url(hmacSha256("another key of thirty-two bytes!".bytes, input.bytes))), Some(BadSignature))
+
+@test("a registered claim of the wrong kind is BadClaim, naming it")
+badClaims()
+  assertEq(errorOf(withPayload("{\"iss\":7}")), Some(BadClaim("iss")))
+  assertEq(errorOf(withPayload("{\"sub\":true}")), Some(BadClaim("sub")))
+  assertEq(errorOf(withPayload("{\"jti\":null}")), Some(BadClaim("jti")))
+  assertEq(errorOf(withPayload("{\"aud\":1}")), Some(BadClaim("aud")))
+  assertEq(errorOf(withPayload("{\"aud\":[\"a\",2]}")), Some(BadClaim("aud")))
+  assertEq(errorOf(withPayload("{\"aud\":{}}")), Some(BadClaim("aud")))
+  assertEq(errorOf(withPayload("{\"exp\":\"2030-01-01\"}")), Some(BadClaim("exp")))
+  assertEq(errorOf(withPayload("{\"nbf\":[1]}")), Some(BadClaim("nbf")))
+  assertEq(errorOf(withPayload("{\"iat\":{}}")), Some(BadClaim("iat")))
+  assertEq(errorOf(withPayload("{\"exp\":null}")), Some(BadClaim("exp")))
+
+@test("a time beyond what an instant holds is BadClaim rather than a trap")
+timesOutOfRange()
+  assertEq(errorOf(withPayload("{\"exp\":9223372036854775807}")), Some(BadClaim("exp")))
+  assertEq(errorOf(withPayload("{\"nbf\":-9223372036854775808}")), Some(BadClaim("nbf")))
+  assertEq(errorOf(withPayload("{\"iat\":1e300}")), Some(BadClaim("iat")))
+  assertEq(errorOf(withPayload("{\"exp\":9223372036855}")), Some(BadClaim("exp")))
+  // The greatest whole second an instant holds is accepted.
+  assertEq(errorOf(withPayload("{\"exp\":9223372036854}")), None)
+  assertEq(errorOf(withPayload("{\"iat\":-9223372036854}")), None)
+
+@test("a token without exp is refused unless the verifier does not require one")
+missingExpiry()
+  assertEq(Verifier(key, clock = clockAt(1000)).verify(withPayload("{}")).err, Some(MissingClaim("exp")))
+  assertEq(Verifier(key, clock = clockAt(1000)).verify(withPayload("{\"nbf\":1}")).err, Some(MissingClaim("exp")))
+  assertEq(Verifier(key, requireExpiry = false, clock = clockAt(1000)).verify(withPayload("{}")).map(t -> t.claims), Ok(Claims()))
+
+@test("exp: valid before it, expired at it and after, the leeway extending it")
+expiry()
+  val token = withPayload("{\"exp\":1000}")
+  assert(Verifier(key, clock = clockAt(999)).verify(token).isOk)
+  assertEq(Verifier(key, clock = clockAt(1000)).verify(token).err, Some(Expired(epochSeconds(1000))))
+  assertEq(Verifier(key, clock = clockAt(1001)).verify(token).err, Some(Expired(epochSeconds(1000))))
+  assert(Verifier(key, leeway = seconds(5), clock = clockAt(1004)).verify(token).isOk)
+  assertEq(Verifier(key, leeway = seconds(5), clock = clockAt(1005)).verify(token).err, Some(Expired(epochSeconds(1000))))
+  // A time before 1970, and a fractional one.
+  assert(Verifier(key, clock = clockAt(-2000)).verify(withPayload("{\"exp\":-1000}")).isOk)
+  assertEq(Verifier(key, clock = clockAt(-1000)).verify(withPayload("{\"exp\":-1000}")).err, Some(Expired(epochSeconds(-1000))))
+  val half = withPayload("{\"exp\":1000.5}")
+  assert(Verifier(key, clock = clockAt(1000)).verify(half).isOk)
+  assertEq(Verifier(key, clock = clockAt(1001)).verify(half).err, Some(Expired(epochMicros(1000500000))))
+  // A clock that keeps time to the microsecond: expired from the first microsecond of the second.
+  assert(Verifier(key, clock = () -> epochMicros(999999999)).verify(token).isOk)
+
+@test("nbf: refused before it, valid at it and after, the leeway reaching back")
+notBefore()
+  val token = withPayload("{\"exp\":5000,\"nbf\":1000}")
+  assertEq(Verifier(key, clock = clockAt(999)).verify(token).err, Some(NotYetValid(epochSeconds(1000))))
+  assert(Verifier(key, clock = clockAt(1000)).verify(token).isOk)
+  assert(Verifier(key, clock = clockAt(1001)).verify(token).isOk)
+  assert(Verifier(key, leeway = seconds(5), clock = clockAt(995)).verify(token).isOk)
+  assertEq(Verifier(key, leeway = seconds(5), clock = clockAt(994)).verify(token).err, Some(NotYetValid(epochSeconds(1000))))
+  // exp is checked first where both fail.
+  assertEq(Verifier(key, clock = clockAt(9999)).verify(withPayload("{\"exp\":5000,\"nbf\":10000}")).err, Some(Expired(epochSeconds(5000))))
+
+@test("iat is read and never checked against the clock")
+issuedAt()
+  val token = withPayload("{\"exp\":5000,\"iat\":4000}")
+  assertEq(Verifier(key, clock = clockAt(1000)).verify(token).map(t -> t.claims.issuedAt), Ok(Some(epochSeconds(4000))))
+
+@test("iss must equal the verifier's issuer where it has one")
+issuer()
+  val v = Verifier(key, issuer = Some("auth.example"), requireExpiry = false)
+  assert(v.verify(withPayload("{\"iss\":\"auth.example\"}")).isOk)
+  assertEq(v.verify(withPayload("{\"iss\":\"evil.example\"}")).err, Some(WrongIssuer(Some("evil.example"))))
+  assertEq(v.verify(withPayload("{\"iss\":\"Auth.example\"}")).err, Some(WrongIssuer(Some("Auth.example"))))
+  assertEq(v.verify(withPayload("{}")).err, Some(WrongIssuer(None)))
+  // With no issuer configured, any issuer and none are accepted.
+  assert(Verifier(key, requireExpiry = false).verify(withPayload("{\"iss\":\"anyone\"}")).isOk)
+
+@test("aud, a string or an array, must name the verifier's audience, and be absent where it has none")
+audience()
+  val v = Verifier(key, audience = Some("api"), requireExpiry = false)
+  assertEq(v.verify(withPayload("{\"aud\":\"api\"}")).map(t -> t.claims.audience), Ok(["api"]))
+  assertEq(v.verify(withPayload("{\"aud\":[\"web\",\"api\"]}")).map(t -> t.claims.audience), Ok(["web", "api"]))
+  assertEq(v.verify(withPayload("{\"aud\":\"web\"}")).err, Some(WrongAudience(["web"])))
+  assertEq(v.verify(withPayload("{\"aud\":[\"web\",\"apis\"]}")).err, Some(WrongAudience(["web", "apis"])))
+  assertEq(v.verify(withPayload("{\"aud\":[]}")).err, Some(WrongAudience([])))
+  assertEq(v.verify(withPayload("{}")).err, Some(WrongAudience([])))
+  val open = Verifier(key, requireExpiry = false)
+  assertEq(open.verify(withPayload("{\"aud\":\"api\"}")).err, Some(WrongAudience(["api"])))
+  assertEq(open.verify(withPayload("{\"aud\":[\"api\"]}")).err, Some(WrongAudience(["api"])))
+  assert(open.verify(withPayload("{\"aud\":[]}")).isOk)
+  assert(open.verify(withPayload("{}")).isOk)
+
+@test("the checks run in order: the clock, then the issuer, then the audience")
+checkOrder()
+  val v = Verifier(key, issuer = Some("i"), audience = Some("a"), clock = clockAt(1000))
+  assertEq(v.verify(withPayload("{\"exp\":10,\"iss\":\"x\",\"aud\":\"y\"}")).err, Some(Expired(epochSeconds(10))))
+  assertEq(v.verify(withPayload("{\"exp\":2000,\"iss\":\"x\",\"aud\":\"y\"}")).err, Some(WrongIssuer(Some("x"))))
+  assertEq(v.verify(withPayload("{\"exp\":2000,\"iss\":\"i\",\"aud\":\"y\"}")).err, Some(WrongAudience(["y"])))
+  assert(v.verify(withPayload("{\"exp\":2000,\"iss\":\"i\",\"aud\":\"a\"}")).isOk)
+  // A bad claim kind is found before any check.
+  assertEq(v.verify(withPayload("{\"exp\":10,\"aud\":5}")).err, Some(BadClaim("aud")))
+
+data Role(role: string) derives JsonDecoder
+
+@test("custom claims that do not decode as their type are BadJson of the payload")
+customErrors()
+  val v = Verifier(key, requireExpiry = false)
+  val token = v.verify(withPayload("{\"role\":7}")).ok.get
+  assert(token.custom[Role]() is Err(BadJson(Payload, _)))
+  assert(v.verifyAs[Role](withPayload("{}")) is Err(BadJson(Payload, _)))
+  assertEq(v.verifyAs[Role](withPayload("{\"role\":\"admin\",\"sub\":\"x\"}")), Ok(Role("admin")))
+  // verifyAs stops at the first error of verify.
+  assertEq(v.verifyAs[Role]("x.y"), Err(Malformed("a token is three parts joined by `.`, and this has 2")))
+
+@test("each error's message, its display, and its cause")
+messages()
+  assertEq(Malformed("x").toString(), "a malformed token: x")
+  assertEq(BadBase64(Header, BadPadding(3)).toString(), "the token's header is not base64url: padding not allowed at index 3")
+  assertEq(BadBase64(Signature, Truncated(1)).message, "the token's signature is not base64url: the text ends inside a unit at index 1")
+  assertEq(BadSignature.toString(), "the token's signature does not match")
+  assertEq(UnsupportedAlgorithm("none").toString(), "the token's algorithm `none` is not accepted")
+  assertEq(BadClaim("exp").toString(), "the token's claim `exp` holds a value of the wrong kind")
+  assertEq(MissingClaim("exp").toString(), "the token has no claim `exp`")
+  assertEq(Expired(epochSeconds(0)).toString(), "the token expired at 1970-01-01T00:00:00Z")
+  assertEq(NotYetValid(epochSeconds(60)).toString(), "the token is not valid before 1970-01-01T00:01:00Z")
+  assertEq(WrongIssuer(None).toString(), "the token's issuer (none) is not the one accepted")
+  assertEq(WrongIssuer(Some("x")).toString(), "the token's issuer x is not the one accepted")
+  assertEq(WrongAudience(["a", "b"]).toString(), "the token's audience [a, b] does not name this one")
+  assertEq(WrongAudience([]).toString(), "the token's audience [] does not name this one")
+  val bad = errorOf(forge("nope", "{}")).get
+  assert(bad.toString().startsWith("the token's header is not the JSON it must be: "))
+  assert(bad.cause.isDefined)
+  assert(BadBase64(Payload, BadCharacter(0)).cause.isDefined)
+  assert(BadSignature.cause.isEmpty)
+  assert(Expired(epochSeconds(0)).cause.isEmpty)
+
+@test(should_trap: "an HS256 key of 31 bytes: it is at least 32")
+shortKeyVerifier()
+  _ = Verifier("0123456789abcdef0123456789abcde".bytes)
+
+@test(should_trap: "an HS512 key of 32 bytes: it is at least 64")
+shortKeyHs512()
+  _ = Verifier(key, [HS256, HS512])
+
+@test(should_trap: "an HS256 key of 0 bytes: it is at least 32")
+emptyKeySigner()
+  _ = Signer(Vector.empty[byte]())
+
+@test(should_trap: "an HS512 key of 63 bytes: it is at least 64")
+shortKeySigner512()
+  _ = Signer(longKey.dropRight(1), HS512)
+
+@test(should_trap: "a verifier accepts at least one algorithm")
+noAlgorithms()
+  _ = Verifier(key, Vector.empty[Algorithm]())
+
+@test(should_trap: "a leeway of -1s: it is not negative")
+negativeLeeway()
+  _ = Verifier(key, leeway = seconds(-1))

@@ -1,0 +1,56 @@
+module dev.avinlang.jwt.http
+
+// Bearer authentication (RFC 6750) for the standard library's HTTP server: a middleware that lets a
+// request through to its handler only where its `Authorization` header carries a token a verifier
+// accepts, and answers every other request `401`.
+
+import avin.net.http.{ErrorPage, Handler, plainError, Response, ServerRequest}
+import dev.avinlang.jwt.Verifier
+
+// The token of an `Authorization` header of the `Bearer` scheme: the scheme in any case, one or more
+// spaces, and a token of the characters RFC 6750 § 2.1 allows, `=` only at its end. `None` where the
+// header is of another scheme; `Some("")` where it is `Bearer` with no token or one of other
+// characters, which is no token at all.
+private credentialsOf(header: string) -> Option[string]
+  val text = header.trim
+  val space = text.indexOf(' ')
+  val scheme = if space < 0 then text else text.slice(0, space)
+  if scheme.toLower != "bearer" then return None
+  if space < 0 then return Some("")
+  val token = text.slice(space + 1, text.byteLength).trim
+  if token.isEmpty || !isB64Token(token) then Some("") else Some(token)
+
+// Whether `token` is RFC 6750's `b64token`: letters, digits, `-`, `.`, `_`, `~`, `+` and `/`, then
+// any number of `=`.
+private isB64Token(token: string) -> bool
+  val padding = token.indexOf('=')
+  val body = if padding < 0 then token else token.slice(0, padding)
+  val tail = if padding < 0 then "" else token.slice(padding, token.byteLength)
+  body.nonEmpty && body.indexWhere(c -> !isTokenChar(c)) < 0 && tail.indexWhere(c -> c != '=') < 0
+
+// Whether `c` may stand in a `b64token` before its padding.
+private isTokenChar(c: char) -> bool =
+  'A' <= c <= 'Z' || 'a' <= c <= 'z' || '0' <= c <= '9' || c == '-' || c == '.' || c == '_' || c == '~' || c == '+' || c == '/'
+
+// The `401` a refused request is answered with, rendered by `errors`, with its challenge.
+private refused(errors: ErrorPage, challenge: string) -> Response
+  val page = errors(401)
+  Response(401, "Unauthorized", page.headers, page.body, page.streamed).withHeader("WWW-Authenticate", challenge)
+
+// A middleware for a route or a group (`Route.group(prefix, routes, bearer(verifier))`) that runs the
+// handler only for a request whose `Authorization: Bearer <token>` holds a token `verifier`
+// accepts. A request with no `Authorization` header, or one of another scheme, is answered `401`
+// with the challenge `WWW-Authenticate: Bearer`, as RFC 6750 § 3.1 asks of a request that tried no
+// bearer authentication; one whose token is missing, malformed or refused by the verifier, `401`
+// with `Bearer error="invalid_token"`. The answer's body is `errors`'s page for `401`, the plain
+// reason phrase unless another is given. Why a token was refused is not said to the client.
+bearer(verifier: Verifier, errors: ErrorPage = plainError) -> @sendable (Handler) -> Handler =
+  next -> request -> answered(verifier, errors, next, request)
+
+// `request` answered by `next` where its bearer token verifies, refused otherwise.
+private answered(verifier: Verifier, errors: ErrorPage, next: Handler, request: ServerRequest) -> Response
+  val token = request.header("Authorization").flatMap(credentialsOf) match
+    Some(t) -> t
+    None -> return refused(errors, "Bearer")
+  if token.isEmpty || verifier.verify(token).isErr then return refused(errors, "Bearer error=\"invalid_token\"")
+  next(request)

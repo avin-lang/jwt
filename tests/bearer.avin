@@ -1,0 +1,112 @@
+module tests
+
+// The bearer middleware, through a real server on a port of its own: a route group that needs a
+// token, a route beside it that does not, and every way a request's credentials are refused with
+// the RFC 6750 challenge.
+import avin.net.http
+import avin.net.http.{Response, Route, Router, ServerRequest}
+import avin.time.{epochSeconds, Instant}
+import dev.avinlang.jwt.{Claims, Signer, Verifier}
+import dev.avinlang.jwt.http.bearer
+
+val apiKey: Vector[byte] = "the server's secret, 32 bytes ok".bytes
+
+// The service's verifier: tokens for the audience `api`, at second 1000.
+apiVerifier() -> Verifier = Verifier(apiKey, audience = Some("api"), clock = () -> epochSeconds(1000))
+
+// A token for the API that expires at `exp`.
+apiToken(exp: long = 2000) -> string = Signer(apiKey).sign(Claims(subject = Some("ada"), audience = ["api"], expires = Some(epochSeconds(exp))))
+
+apiRouter() -> Router = Router(
+  [Route.get("/health", _ -> Response.text(200, "ok"))] ++ Route.group(
+      "/api",
+      [
+        Route.get("/me", _ -> Response.text(200, "me")),
+        Route.post("/items/:id", r -> Response.text(201, s"item ${r.param("id")}"))
+      ],
+      bearer(apiVerifier())
+    )
+)
+
+// The status and challenge the router answers a GET of `path` with, given `authorization`.
+answer(router: Router, path: string, authorization: Option[string]) -> (int, Option[string], string)
+  val headers = authorization match
+    Some(a) -> Vector(("Authorization", a))
+    None -> Vector.empty[(string, string)]()
+  val r = router.handle(ServerRequest("GET", path, headers))
+  (r.status, r.header("WWW-Authenticate"), r.text)
+
+val invalid = Some("Bearer error=\"invalid_token\"")
+
+@test("a valid token reaches the handler; a route outside the group needs none")
+admitted()
+  val router = apiRouter()
+  assertEq(answer(router, "/api/me", Some("Bearer " + apiToken())), (200, None, "me"))
+  assertEq(answer(router, "/health", None), (200, None, "ok"))
+  assertEq(answer(router, "/health", Some("Bearer junk")), (200, None, "ok"))
+
+@test("no credentials, or another scheme, are answered 401 with the bare Bearer challenge")
+noCredentials()
+  val router = apiRouter()
+  assertEq(answer(router, "/api/me", None), (401, Some("Bearer"), "Unauthorized\n"))
+  assertEq(answer(router, "/api/me", Some("Basic YWRhOnB3")), (401, Some("Bearer"), "Unauthorized\n"))
+  assertEq(answer(router, "/api/me", Some("")), (401, Some("Bearer"), "Unauthorized\n"))
+  assertEq(answer(router, "/api/me", Some("Bearerx " + apiToken())), (401, Some("Bearer"), "Unauthorized\n"))
+
+@test("the scheme is matched in any case, with spaces around the token")
+schemeCase()
+  val router = apiRouter()
+  assertEq(answer(router, "/api/me", Some("bearer " + apiToken())).0, 200)
+  assertEq(answer(router, "/api/me", Some("BEARER " + apiToken())).0, 200)
+  assertEq(answer(router, "/api/me", Some("Bearer    " + apiToken() + "  ")).0, 200)
+
+@test("a missing, malformed, tampered, expired or misdirected token is 401 invalid_token")
+refusedTokens()
+  val router = apiRouter()
+  assertEq(answer(router, "/api/me", Some("Bearer")), (401, invalid, "Unauthorized\n"))
+  assertEq(answer(router, "/api/me", Some("Bearer ")), (401, invalid, "Unauthorized\n"))
+  assertEq(answer(router, "/api/me", Some("Bearer not-a-jwt")), (401, invalid, "Unauthorized\n"))
+  assertEq(answer(router, "/api/me", Some("Bearer a b")), (401, invalid, "Unauthorized\n"))
+  assertEq(answer(router, "/api/me", Some("Bearer ==abc")), (401, invalid, "Unauthorized\n"))
+  assertEq(answer(router, "/api/me", Some("Bearer ab=c")), (401, invalid, "Unauthorized\n"))
+  assertEq(answer(router, "/api/me", Some("Bearer " + apiToken() + "x")), (401, invalid, "Unauthorized\n"))
+  assertEq(answer(router, "/api/me", Some("Bearer " + apiToken(999))), (401, invalid, "Unauthorized\n"))
+  val other = Signer(apiKey).sign(Claims(audience = ["web"], expires = Some(epochSeconds(2000))))
+  assertEq(answer(router, "/api/me", Some("Bearer " + other)), (401, invalid, "Unauthorized\n"))
+  val foreign = Signer("another secret, also 32 bytes ok".bytes).sign(Claims(audience = ["api"], expires = Some(epochSeconds(2000))))
+  assertEq(answer(router, "/api/me", Some("Bearer " + foreign)), (401, invalid, "Unauthorized\n"))
+
+@test("routing comes first: an unknown path is 404 and a wrong method 405, whatever the token")
+routingFirst()
+  val router = apiRouter()
+  assertEq(answer(router, "/api/nothing", None).0, 404)
+  val r = router.handle(ServerRequest("DELETE", "/api/me"))
+  assertEq(r.status, 405)
+
+@test("the refusal's body is the error page given, its status kept 401")
+errorPage()
+  val m = bearer(apiVerifier(), s -> Response.json(s, s"{\"status\":$s}"))
+  val h = m(_ -> Response.text(200, "in"))
+  val r = h(ServerRequest("GET", "/x"))
+  assertEq(r.status, 401)
+  assertEq(r.reason, "Unauthorized")
+  assertEq(r.text, "{\"status\":401}")
+  assertEq(r.header("Content-Type"), Some("application/json"))
+  assertEq(r.header("WWW-Authenticate"), Some("Bearer"))
+  val tea = bearer(apiVerifier(), _ -> Response.text(418, "teapot"))(_ -> Response.text(200, "in"))(ServerRequest("GET", "/x"))
+  assertEq((tea.status, tea.text), (401, "teapot"))
+
+@test("bearer guards a request served over a real connection")
+served()
+  val server = http.serve("127.0.0.1", 0, apiRouter().handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  val ok = http.get(base + "/api/me", [("Authorization", "Bearer " + apiToken())]).ok.get
+  assertEq((ok.status, ok.text), (200, "me"))
+  val none = http.get(base + "/api/me").ok.get
+  assertEq((none.status, none.header("WWW-Authenticate")), (401, Some("Bearer")))
+  val bad = http.get(base + "/api/me", [("Authorization", "Bearer " + apiToken(10))]).ok.get
+  assertEq((bad.status, bad.header("WWW-Authenticate")), (401, invalid))
+  val posted = http.send(http.Request("POST", base + "/api/items/7").withHeader("Authorization", "Bearer " + apiToken())).ok.get
+  assertEq((posted.status, posted.text), (201, "item 7"))
+  assertEq(http.get(base + "/health").ok.get.text, "ok")
