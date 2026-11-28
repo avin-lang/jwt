@@ -10,7 +10,7 @@ program depends on it in its `avin.hocon`:
 
 ```hocon
 dependencies {
-  jwt { git = "github.com/avin-lang/jwt", version = "0.0.1" }
+  jwt { git = "github.com/avin-lang/jwt", version = "0.0.2" }
 }
 ```
 
