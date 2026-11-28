@@ -14,7 +14,7 @@ dependencies {
 }
 ```
 
-It brings in `json` 0.0.2, and needs nothing else beyond the standard library.
+It brings in `json` 0.0.4, which needs avin 0.0.41, and needs nothing else beyond the standard library.
 
 ```avin
 import avin.time.{hours, now}
