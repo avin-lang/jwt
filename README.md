@@ -165,7 +165,7 @@ it behind `bearer` and `None` outside, and `token.claims` and `token.custom[C]()
 
 ```avin
 import avin.net.http
-import avin.net.http.{Response, Route, Router, ServerRequest}
+import avin.net.http.{Handler, Response, ServerRequest}
 import dev.avinlang.jwt.{Claims, Signer, Token, Verifier}
 import dev.avinlang.jwt.http.bearer
 
@@ -176,14 +176,12 @@ me(r: ServerRequest) -> Response = r.value[Token]() match
 
 main()
   val secret = "a secret of at least thirty-two bytes".bytes
-  val router = Router(
-    [Route.get("/health", _ -> Response.text(200, "ok"))] ++ Route.group(
-      "/api",
-      [Route.get("/me", me)],
-      bearer(Verifier(secret, requireExpiry = false))
-    )
-  )
-  val server = http.serve("127.0.0.1", 0, router.handle).ok.get
+  val guarded = bearer(Verifier(secret, requireExpiry = false))(me)
+  val router: Handler = r ->
+    if r.method == "GET" && r.path == "/health" then Response.text(200, "ok")
+    else if r.method == "GET" && r.path == "/api/me" then guarded(r)
+    else Response.text(404, "Not Found")
+  val server = http.serve("127.0.0.1", 0, router).ok.get
   val base = s"http://127.0.0.1:${server.port()}"
   val none = http.get(base + "/api/me").ok.get
   println(s"${none.status} ${none.header("WWW-Authenticate")}")  // 401 Some(Bearer)

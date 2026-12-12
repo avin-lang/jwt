@@ -3,7 +3,7 @@ module tests
 // The README's examples: a token signed and verified, the clock, leeway and audience checks, a
 // program's own claims, and the bearer middleware answering a request with no token.
 import avin.net.http
-import avin.net.http.{Response, Route, Router, ServerRequest}
+import avin.net.http.{Handler, Response, ServerRequest}
 import avin.time.{epochSeconds, hours, now, seconds}
 import dev.avinlang.json.{JsonDecoder, JsonEncoder, JsonKey}
 import dev.avinlang.jwt.{Claims, Expired, Signer, Token, Verifier, WrongAudience}
@@ -28,7 +28,10 @@ readmeChecks()
   val web = Verifier(readmeSecret, audience = Some("web"), clock = () -> epochSeconds(999))
   assertEq(web.verify(token).err, Some(WrongAudience(["api"])))
 
-data ReadmeSession(sub: string, @JsonKey("https://example.com/roles") roles: Vector[string]) derives JsonEncoder, JsonDecoder
+data ReadmeSession(
+    sub: string,
+    @JsonKey("https://example.com/roles") roles: Vector[string]
+) derives JsonEncoder, JsonDecoder
 
 @test("the README's own claims: signed with a type and verified as it")
 readmeCustom()
@@ -42,14 +45,12 @@ readmeMe(r: ServerRequest) -> Response = r.value[Token]() match
 
 @test("the README's server: no token is 401 with the Bearer challenge, a token reaches the handler")
 readmeServer()
-  val router = Router(
-    [Route.get("/health", _ -> Response.text(200, "ok"))] ++ Route.group(
-      "/api",
-      [Route.get("/me", readmeMe)],
-      bearer(Verifier(readmeSecret, requireExpiry = false))
-    )
-  )
-  val server = http.serve("127.0.0.1", 0, router.handle).ok.get
+  val guarded = bearer(Verifier(readmeSecret, requireExpiry = false))(readmeMe)
+  val router: Handler = r ->
+    if r.method == "GET" && r.path == "/health" then Response.text(200, "ok")
+    else if r.method == "GET" && r.path == "/api/me" then guarded(r)
+    else Response.text(404, "Not Found")
+  val server = http.serve("127.0.0.1", 0, router).ok.get
   defer server.shutdown()
   val base = s"http://127.0.0.1:${server.port()}"
   val none = http.get(base + "/api/me").ok.get
