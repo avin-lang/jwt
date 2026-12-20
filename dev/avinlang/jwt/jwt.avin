@@ -283,7 +283,7 @@ class Verifier(
       _ -> return Err(UnsupportedAlgorithm(alg))
     if header.has("crit") then return Err(Malformed("the header's `crit` names extensions this verifier does not know"))
     val signature = fromBase64Url(parts(2)).mapErr(e -> BadBase64(Signature, e))?
-    if !constantTimeEquals(algorithm.mac(key, parts(0) + "." + parts(1)), signature) then return Err(BadSignature)
+    if not constantTimeEquals(algorithm.mac(key, parts(0) + "." + parts(1)), signature) then return Err(BadSignature)
     val payload = objectOf(Payload, parts(1))?
     val claims = claimsOf(payload)?
     checked(claims)?
@@ -303,6 +303,6 @@ class Verifier(
     if issuer is Some(want)
       if claims.issuer != Some(want) then return Err(WrongIssuer(claims.issuer))
     audience match
-      Some(want) -> if !claims.audience.contains(want) then return Err(WrongAudience(claims.audience))
+      Some(want) -> if not claims.audience.contains(want) then return Err(WrongAudience(claims.audience))
       None -> if claims.audience.nonEmpty then return Err(WrongAudience(claims.audience))
     Ok(())

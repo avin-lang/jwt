@@ -47,8 +47,8 @@ readmeMe(r: ServerRequest) -> Response = r.value[Token]() match
 readmeServer()
   val guarded = bearer(Verifier(readmeSecret, requireExpiry = false))(readmeMe)
   val router: Handler = r ->
-    if r.method == "GET" && r.path == "/health" then Response.text(200, "ok")
-    else if r.method == "GET" && r.path == "/api/me" then guarded(r)
+    if r.method == "GET" and r.path == "/health" then Response.text(200, "ok")
+    else if r.method == "GET" and r.path == "/api/me" then guarded(r)
     else Response.text(404, "Not Found")
   val server = http.serve("127.0.0.1", 0, router).ok.get
   defer server.shutdown()

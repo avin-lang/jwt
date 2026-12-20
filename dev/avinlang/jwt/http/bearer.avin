@@ -18,7 +18,7 @@ private credentialsOf(header: string) -> Option[string]
   if scheme.toLower != "bearer" then return None
   if space < 0 then return Some("")
   val token = text.slice(space + 1, text.byteLength).trim
-  if token.isEmpty || !isB64Token(token) then Some("") else Some(token)
+  if token.isEmpty or not isB64Token(token) then Some("") else Some(token)
 
 // Whether `token` is RFC 6750's `b64token`: letters, digits, `-`, `.`, `_`, `~`, `+` and `/`, then
 // any number of `=`.
@@ -26,11 +26,11 @@ private isB64Token(token: string) -> bool
   val padding = token.indexOf('=')
   val body = if padding < 0 then token else token.slice(0, padding)
   val tail = if padding < 0 then "" else token.slice(padding, token.byteLength)
-  body.nonEmpty && body.indexWhere(c -> !isTokenChar(c)) < 0 && tail.indexWhere(c -> c != '=') < 0
+  body.nonEmpty and body.indexWhere(c -> not isTokenChar(c)) < 0 and tail.indexWhere(c -> c != '=') < 0
 
 // Whether `c` may stand in a `b64token` before its padding.
 private isTokenChar(c: char) -> bool =
-  'A' <= c <= 'Z' || 'a' <= c <= 'z' || '0' <= c <= '9' || c == '-' || c == '.' || c == '_' || c == '~' || c == '+' || c == '/'
+  'A' <= c <= 'Z' or 'a' <= c <= 'z' or '0' <= c <= '9' or c == '-' or c == '.' or c == '_' or c == '~' or c == '+' or c == '/'
 
 // The `401` a refused request is answered with, rendered by `errors`, with its challenge.
 private refused(errors: ErrorPage, challenge: string) -> Response

@@ -34,7 +34,7 @@ apiRouter() -> Handler =
       if r.method == "GET" then Response.text(200, "ok") else methodNotAllowed()
     else if r.path == "/api/me" then
       if r.method == "GET" then me(r) else methodNotAllowed()
-    else if s.length == 3 && s(0) == "api" && s(1) == "items" then
+    else if s.length == 3 and s(0) == "api" and s(1) == "items" then
       if r.method == "POST" then item(r) else methodNotAllowed()
     else Response.text(404, "Not Found")
 
@@ -133,8 +133,8 @@ outside(r: ServerRequest) -> Response = Response.text(200, s"${r.value[Token]().
 handlerReadsToken()
   val guarded: Handler = bearer(apiVerifier())(tracing(whoami))
   val router: Handler = r ->
-    if r.method == "GET" && r.path == "/open" then outside(r)
-    else if r.method == "GET" && r.path == "/api/whoami" then guarded(r)
+    if r.method == "GET" and r.path == "/open" then outside(r)
+    else if r.method == "GET" and r.path == "/api/whoami" then guarded(r)
     else Response.text(404, "Not Found")
   val server = http.serve("127.0.0.1", 0, router).ok.get
   defer server.shutdown()

@@ -178,8 +178,8 @@ main()
   val secret = "a secret of at least thirty-two bytes".bytes
   val guarded = bearer(Verifier(secret, requireExpiry = false))(me)
   val router: Handler = r ->
-    if r.method == "GET" && r.path == "/health" then Response.text(200, "ok")
-    else if r.method == "GET" && r.path == "/api/me" then guarded(r)
+    if r.method == "GET" and r.path == "/health" then Response.text(200, "ok")
+    else if r.method == "GET" and r.path == "/api/me" then guarded(r)
     else Response.text(404, "Not Found")
   val server = http.serve("127.0.0.1", 0, router).ok.get
   val base = s"http://127.0.0.1:${server.port()}"

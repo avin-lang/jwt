@@ -44,7 +44,7 @@ alphabet()
   for n in 0 ..< 8
     val token = Signer(signKey).sign(Claims(subject = Some("x".repeat(n)), id = Some("?>~".repeat(n))))
     assertEq(token.split(".").length, 3)
-    assert(token.indexWhere(c -> !('A' <= c <= 'Z' || 'a' <= c <= 'z' || '0' <= c <= '9' || c == '-' || c == '_' || c == '.')) < 0)
+    assert(token.indexWhere(c -> not ('A' <= c <= 'Z' or 'a' <= c <= 'z' or '0' <= c <= '9' or c == '-' or c == '_' or c == '.')) < 0)
 
 @test("signing is deterministic, and changing the key changes the signature")
 deterministic()
