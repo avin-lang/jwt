@@ -10,11 +10,11 @@ program depends on it in its `avin.hocon`:
 
 ```hocon
 dependencies {
-  jwt { git = "github.com/avin-lang/jwt", version = "0.0.2" }
+  jwt { git = "github.com/avin-lang/jwt", version = "0.0.3" }
 }
 ```
 
-It brings in `json` 0.0.4, which needs avin 0.0.41, and needs nothing else beyond the standard library.
+It needs avin 0.0.81 or later, brings in `json` 0.0.10, and needs nothing else beyond the standard library.
 
 ```avin
 import avin.time.{hours, now}
