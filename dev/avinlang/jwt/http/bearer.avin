@@ -34,7 +34,7 @@ private isTokenChar(c: char) -> bool =
 
 // The `401` a refused request is answered with, rendered by `errors`, with its challenge.
 private refused(errors: ErrorPage, challenge: string) -> Response
-  val page = errors(401)
+  val page = errors(401, "")
   Response(401, "Unauthorized", page.headers, page.body, page.streamed).withHeader("WWW-Authenticate", challenge)
 
 // A middleware (`bearer(verifier)(handler)`) that runs the

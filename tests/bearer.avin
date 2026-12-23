@@ -97,17 +97,17 @@ routingFirst()
 
 @test("the refusal's body is the error page given, its status kept 401")
 errorPage()
-  val m = bearer(apiVerifier(), s -> Response.json(s, s"{\"status\":$s}"))
+  val m = bearer(apiVerifier(), (s, why) -> Response.json(s, s"{\"status\":$s,\"why\":\"$why\"}"))
   val h = m(_ -> Response.text(200, "in"))
   val r = h(ServerRequest("GET", "/x"))
   assertEq(r.status, 401)
   assertEq(r.reason, "Unauthorized")
-  assertEq(r.text, "{\"status\":401}")
+  assertEq(r.text, "{\"status\":401,\"why\":\"\"}")
   assertEq(r.header("Content-Type"), Some("application/json"))
   assertEq(r.header("WWW-Authenticate"), Some("Bearer"))
   val tea = bearer(
     apiVerifier(),
-    _ -> Response.text(418, "teapot")
+    (_, _) -> Response.text(418, "teapot")
   )(_ -> Response.text(200, "in"))(ServerRequest("GET", "/x"))
   assertEq((tea.status, tea.text), (401, "teapot"))
 
