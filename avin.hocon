@@ -1,5 +1,5 @@
-package { name = "jwt", version = "0.0.3", avin = "0.0.81", description = "JSON Web Tokens: signing and verifying HS256 and HS512 tokens, the registered claims checked against a clock, a program's own claims through derived decoders, and bearer authentication for the HTTP server" }
+package { name = "jwt", version = "0.0.4", avin = "0.0.82", description = "JSON Web Tokens: signing and verifying HS256 and HS512 tokens, the registered claims checked against a clock, a program's own claims through derived decoders, and bearer authentication for the HTTP server" }
 
 dependencies {
-  json { git = "github.com/avin-lang/json", version = "0.0.10" }
+  json { git = "github.com/avin-lang/json", version = "0.0.11" }
 }
