@@ -13,12 +13,15 @@ import dev.avinlang.jwt.http.bearer
 val apiKey: Vector[byte] = "the server's secret, 32 bytes ok".bytes
 
 // The service's verifier: tokens for the audience `api`, at second 1000.
-apiVerifier() -> Verifier = Verifier(apiKey, audience = Some("api"), clock = () -> epochSeconds(1000))
+apiVerifier() -> Verifier =
+  Verifier(apiKey, audience = Some("api"), clock = () -> epochSeconds(1000))
 
 // A token for the API that expires at `exp`.
-apiToken(exp: long = 2000) -> string = Signer(apiKey).sign(
-  Claims(subject = Some("ada"), audience = ["api"], expires = Some(epochSeconds(exp)))
-)
+apiToken(exp: long = 2000) -> string = Signer(apiKey).sign(Claims(
+  subject = Some("ada"),
+  audience = ["api"],
+  expires = Some(epochSeconds(exp)),
+))
 
 // A wrong method on a known path is answered 405, an unknown path 404.
 private methodNotAllowed() -> Response = Response.text(405, "Method Not Allowed")
@@ -39,7 +42,11 @@ apiRouter() -> Handler =
     else Response.text(404, "Not Found")
 
 // The status and challenge the router answers a GET of `path` with, given `authorization`.
-answer(router: Handler, path: string, authorization: Option[string]) -> (int, Option[string], string)
+answer(
+    router: Handler,
+    path: string,
+    authorization: Option[string],
+) -> (int, Option[string], string)
   val headers = authorization match
     Some(a) -> Vector(("Authorization", a))
     None -> Vector.empty[(string, string)]()
@@ -59,9 +66,15 @@ admitted()
 noCredentials()
   val router = apiRouter()
   assertEq(answer(router, "/api/me", None), (401, Some("Bearer"), "Unauthorized\n"))
-  assertEq(answer(router, "/api/me", Some("Basic YWRhOnB3")), (401, Some("Bearer"), "Unauthorized\n"))
+  assertEq(
+    answer(router, "/api/me", Some("Basic YWRhOnB3")),
+    (401, Some("Bearer"), "Unauthorized\n"),
+  )
   assertEq(answer(router, "/api/me", Some("")), (401, Some("Bearer"), "Unauthorized\n"))
-  assertEq(answer(router, "/api/me", Some("Bearerx " + apiToken())), (401, Some("Bearer"), "Unauthorized\n"))
+  assertEq(
+    answer(router, "/api/me", Some("Bearerx " + apiToken())),
+    (401, Some("Bearer"), "Unauthorized\n"),
+  )
 
 @test("the scheme is matched in any case, with spaces around the token")
 schemeCase()
@@ -79,13 +92,20 @@ refusedTokens()
   assertEq(answer(router, "/api/me", Some("Bearer a b")), (401, invalid, "Unauthorized\n"))
   assertEq(answer(router, "/api/me", Some("Bearer ==abc")), (401, invalid, "Unauthorized\n"))
   assertEq(answer(router, "/api/me", Some("Bearer ab=c")), (401, invalid, "Unauthorized\n"))
-  assertEq(answer(router, "/api/me", Some("Bearer " + apiToken() + "x")), (401, invalid, "Unauthorized\n"))
-  assertEq(answer(router, "/api/me", Some("Bearer " + apiToken(999))), (401, invalid, "Unauthorized\n"))
+  assertEq(
+    answer(router, "/api/me", Some("Bearer " + apiToken() + "x")),
+    (401, invalid, "Unauthorized\n"),
+  )
+  assertEq(
+    answer(router, "/api/me", Some("Bearer " + apiToken(999))),
+    (401, invalid, "Unauthorized\n"),
+  )
   val other = Signer(apiKey).sign(Claims(audience = ["web"], expires = Some(epochSeconds(2000))))
   assertEq(answer(router, "/api/me", Some("Bearer " + other)), (401, invalid, "Unauthorized\n"))
-  val foreign = Signer("another secret, also 32 bytes ok".bytes).sign(
-    Claims(audience = ["api"], expires = Some(epochSeconds(2000)))
-  )
+  val foreign = Signer("another secret, also 32 bytes ok".bytes).sign(Claims(
+    audience = ["api"],
+    expires = Some(epochSeconds(2000)),
+  ))
   assertEq(answer(router, "/api/me", Some("Bearer " + foreign)), (401, invalid, "Unauthorized\n"))
 
 @test("routing comes first: an unknown path is 404 and a wrong method 405, whatever the token")
@@ -107,7 +127,7 @@ errorPage()
   assertEq(r.header("WWW-Authenticate"), Some("Bearer"))
   val tea = bearer(
     apiVerifier(),
-    (_, _) -> Response.text(418, "teapot")
+    (_, _) -> Response.text(418, "teapot"),
   )(_ -> Response.text(200, "in"))(ServerRequest("GET", "/x"))
   assertEq((tea.status, tea.text), (401, "teapot"))
 
@@ -122,7 +142,7 @@ tracing(next: Handler) -> Handler = r -> next(r.withValue(TraceId("t-1")))
 whoami(r: ServerRequest) -> Response = r.value[Token]() match
   Some(t) -> Response.text(
     200,
-    s"${t.claims.subject.get} ${t.custom[Session]().ok.get.role} ${r.value[TraceId]().map(i -> i.value)}"
+    s"${t.claims.subject.get} ${t.custom[Session]().ok.get.role} ${r.value[TraceId]().map(i -> i.value)}",
   )
   None -> Response.text(500, "no token")
 
@@ -141,7 +161,7 @@ handlerReadsToken()
   val base = s"http://127.0.0.1:${server.port()}"
   val token = Signer(apiKey).sign(
     Claims(subject = Some("ada"), audience = ["api"], expires = Some(epochSeconds(2000))),
-    Session("ada", "admin")
+    Session("ada", "admin"),
   )
   val inside = http.get(base + "/api/whoami", [("Authorization", "Bearer " + token)]).ok.get
   assertEq((inside.status, inside.text), (200, "ada admin Some(t-1)"))
@@ -152,7 +172,7 @@ handlerReadsToken()
 valuesSideBySide()
   val token = Signer(apiKey).sign(
     Claims(subject = Some("ada"), audience = ["api"], expires = Some(epochSeconds(2000))),
-    Session("ada", "admin")
+    Session("ada", "admin"),
   )
   val request = ServerRequest("GET", "/x", Vector(("Authorization", "Bearer " + token)))
   val a = bearer(apiVerifier())(tracing(whoami))(request)
@@ -172,8 +192,9 @@ served()
   assertEq((none.status, none.header("WWW-Authenticate")), (401, Some("Bearer")))
   val bad = http.get(base + "/api/me", [("Authorization", "Bearer " + apiToken(10))]).ok.get
   assertEq((bad.status, bad.header("WWW-Authenticate")), (401, invalid))
-  val posted = http.send(
-    http.Request("POST", base + "/api/items/7").withHeader("Authorization", "Bearer " + apiToken())
-  ).ok.get
+  val posted = http.send(http.Request("POST", base + "/api/items/7").withHeader(
+    "Authorization",
+    "Bearer " + apiToken(),
+  )).ok.get
   assertEq((posted.status, posted.text), (201, "item 7"))
   assertEq(http.get(base + "/health").ok.get.text, "ok")

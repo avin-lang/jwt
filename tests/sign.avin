@@ -11,7 +11,8 @@ import dev.avinlang.jwt.{Claims, HS256, HS512, Signer, Verifier}
 val signKey: Vector[byte] = "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk".bytes
 
 // The text a token's part `i` encodes.
-partText(token: string, i: int) -> string = string.fromUtf8Lossy(fromBase64Url(token.split(".")(i)).ok.get.toArray())
+partText(token: string, i: int) -> string =
+  string.fromUtf8Lossy(fromBase64Url(token.split(".")(i)).ok.get.toArray())
 
 // A verifier of the signing key that needs no exp, at second 1000.
 loose() -> Verifier = Verifier(signKey, requireExpiry = false, clock = () -> epochSeconds(1000))
@@ -25,26 +26,44 @@ written()
     expires = Some(epochSeconds(2000)),
     notBefore = Some(epochSeconds(900)),
     issuedAt = Some(epochSeconds(900)),
-    id = Some("t-1")
+    id = Some("t-1"),
   )
   val token = Signer(signKey).sign(all)
   assertEq(partText(token, 0), "{\"alg\":\"HS256\",\"typ\":\"JWT\"}")
   assertEq(
     partText(token, 1),
-    "{\"iss\":\"auth\",\"sub\":\"ada\",\"aud\":\"api\",\"exp\":2000,\"nbf\":900,\"iat\":900,\"jti\":\"t-1\"}"
+    "{\"iss\":\"auth\",\"sub\":\"ada\",\"aud\":\"api\",\"exp\":2000,\"nbf\":900,\"iat\":900,\"jti\":\"t-1\"}",
   )
-  val v = Verifier(signKey, issuer = Some("auth"), audience = Some("api"), clock = () -> epochSeconds(1000))
+  val v = Verifier(
+    signKey,
+    issuer = Some("auth"),
+    audience = Some("api"),
+    clock = () -> epochSeconds(1000),
+  )
   assertEq(v.verify(token).map(t -> t.claims), Ok(all))
   assertEq(partText(Signer(signKey).sign(Claims()), 1), "{}")
-  assertEq(partText(Signer(signKey).sign(Claims(audience = ["a", "b"])), 1), "{\"aud\":[\"a\",\"b\"]}")
-  assertEq(partText(Signer(signKey ++ signKey, HS512).sign(Claims()), 0), "{\"alg\":\"HS512\",\"typ\":\"JWT\"}")
+  assertEq(
+    partText(Signer(signKey).sign(Claims(audience = ["a", "b"])), 1),
+    "{\"aud\":[\"a\",\"b\"]}",
+  )
+  assertEq(
+    partText(Signer(signKey ++ signKey, HS512).sign(Claims()), 0),
+    "{\"alg\":\"HS512\",\"typ\":\"JWT\"}",
+  )
 
 @test("a signed token has no padding and only base64url characters")
 alphabet()
-  for n in 0 ..< 8
-    val token = Signer(signKey).sign(Claims(subject = Some("x".repeat(n)), id = Some("?>~".repeat(n))))
+  for n in 0..<8
+    val token =
+      Signer(signKey).sign(Claims(subject = Some("x".repeat(n)), id = Some("?>~".repeat(n))))
     assertEq(token.split(".").length, 3)
-    assert(token.indexWhere(c -> not ('A' <= c <= 'Z' or 'a' <= c <= 'z' or '0' <= c <= '9' or c == '-' or c == '_' or c == '.')) < 0)
+    assert(token.indexWhere(c -> not ('A' <= c <= 'Z'
+        or 'a' <= c <= 'z'
+        or '0' <= c <= '9'
+        or c == '-'
+        or c == '_'
+        or c == '.'))
+      < 0)
 
 @test("signing is deterministic, and changing the key changes the signature")
 deterministic()
@@ -55,13 +74,25 @@ deterministic()
 @test("an audience of one round-trips as a string and of several as an array; none is left out")
 audiences()
   val one = Verifier(signKey, audience = Some("api"), requireExpiry = false)
-  assertEq(one.verify(Signer(signKey).sign(Claims(audience = ["api"]))).map(t -> t.claims.audience), Ok(["api"]))
-  assertEq(one.verify(Signer(signKey).sign(Claims(audience = ["web", "api"]))).map(t -> t.claims.audience), Ok(["web", "api"]))
-  assertEq(loose().verify(Signer(signKey).sign(Claims())).map(t -> t.claims.audience), Ok(Vector.empty[string]()))
+  assertEq(
+    one.verify(Signer(signKey).sign(Claims(audience = ["api"]))).map(t -> t.claims.audience),
+    Ok(["api"]),
+  )
+  assertEq(
+    one.verify(Signer(signKey).sign(Claims(audience = ["web", "api"]))).map(t -> t.claims.audience),
+    Ok(["web", "api"]),
+  )
+  assertEq(
+    loose().verify(Signer(signKey).sign(Claims())).map(t -> t.claims.audience),
+    Ok(Vector.empty[string]()),
+  )
 
 @test("a time is written in whole seconds, its fraction dropped, before 1970 rounded down")
 wholeSeconds()
-  val token = Signer(signKey).sign(Claims(expires = Some(epochMicros(1999999999)), issuedAt = Some(epochMicros(-1))))
+  val token = Signer(signKey).sign(Claims(
+    expires = Some(epochMicros(1999999999)),
+    issuedAt = Some(epochMicros(-1)),
+  ))
   assertEq(partText(token, 1), "{\"exp\":1999,\"iat\":-1}")
 
 @test("Unicode claims round-trip")
@@ -72,16 +103,17 @@ unicode()
 data Profile(
     sub: string,
     @JsonKey("https://example.com/roles") roles: Vector[string],
-    @JsonOmitNone team: Option[string] = None
+    @JsonOmitNone team: Option[string] = None,
 ) derives JsonEncoder, JsonDecoder
 
 @test("custom claims are written after the registered ones and decode back by their type")
 custom()
   val p = Profile("ada", ["admin", "dev"])
-  val token = Signer(signKey).sign(Claims(issuer = Some("auth"), expires = Some(epochSeconds(5000))), p)
+  val token =
+    Signer(signKey).sign(Claims(issuer = Some("auth"), expires = Some(epochSeconds(5000))), p)
   assertEq(
     partText(token, 1),
-    "{\"iss\":\"auth\",\"exp\":5000,\"sub\":\"ada\",\"https://example.com/roles\":[\"admin\",\"dev\"]}"
+    "{\"iss\":\"auth\",\"exp\":5000,\"sub\":\"ada\",\"https://example.com/roles\":[\"admin\",\"dev\"]}",
   )
   val v = Verifier(signKey, clock = () -> epochSeconds(1000))
   val verified = v.verify(token).ok.get
@@ -89,9 +121,15 @@ custom()
   assertEq(verified.claims.subject, Some("ada"))
   assertEq(verified.custom[Profile](), Ok(p))
   assertEq(v.verifyAs[Profile](token), Ok(p))
-  assertEq(v.verifyAs[Profile](Signer(signKey).sign(Claims(expires = Some(epochSeconds(5000))), Profile("b", [], Some("x")))), Ok(Profile("b", [], Some("x"))))
+  assertEq(
+    v.verifyAs[Profile](Signer(signKey).sign(
+      Claims(expires = Some(epochSeconds(5000))),
+      Profile("b", [], Some("x")),
+    )),
+    Ok(Profile("b", [], Some("x"))),
+  )
 
-data Bare() derives JsonEncoder
+data Bare derives JsonEncoder
 
 data Clash(exp: long) derives JsonEncoder
 
@@ -106,7 +144,10 @@ clash()
 @test("a registered claim only the custom claims set is written and read as that claim")
 customRegistered()
   val token = Signer(signKey).sign(Claims(), Clash(2000))
-  assertEq(Verifier(signKey, clock = () -> epochSeconds(1000)).verify(token).map(t -> t.claims.expires), Ok(Some(epochSeconds(2000))))
+  assertEq(
+    Verifier(signKey, clock = () -> epochSeconds(1000)).verify(token).map(t -> t.claims.expires),
+    Ok(Some(epochSeconds(2000))),
+  )
 
 @test(should_trap: "custom claims are encoded as a JSON object")
 notAnObject()
@@ -120,5 +161,6 @@ stringNotAnObject()
 sendable()
   val signer = Signer(signKey)
   val v = loose()
-  val t = threads.spawn(() -> v.verify(signer.sign(Claims(subject = Some("t")))).map(x -> x.claims.subject))
+  val t = threads.spawn(() ->
+    v.verify(signer.sign(Claims(subject = Some("t")))).map(x -> x.claims.subject))
   assertEq(t.join(), Ok(Some("t")))

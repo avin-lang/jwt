@@ -26,16 +26,29 @@ private isB64Token(token: string) -> bool
   val padding = token.indexOf('=')
   val body = if padding < 0 then token else token.slice(0, padding)
   val tail = if padding < 0 then "" else token.slice(padding, token.byteLength)
-  body.nonEmpty and body.indexWhere(c -> not isTokenChar(c)) < 0 and tail.indexWhere(c -> c != '=') < 0
+  body.nonEmpty
+    and body.indexWhere(c -> not isTokenChar(c)) < 0
+    and tail.indexWhere(c -> c != '=') < 0
 
 // Whether `c` may stand in a `b64token` before its padding.
 private isTokenChar(c: char) -> bool =
-  'A' <= c <= 'Z' or 'a' <= c <= 'z' or '0' <= c <= '9' or c == '-' or c == '.' or c == '_' or c == '~' or c == '+' or c == '/'
+  'A' <= c <= 'Z'
+    or 'a' <= c <= 'z'
+    or '0' <= c <= '9'
+    or c == '-'
+    or c == '.'
+    or c == '_'
+    or c == '~'
+    or c == '+'
+    or c == '/'
 
 // The `401` a refused request is answered with, rendered by `errors`, with its challenge.
 private refused(errors: ErrorPage, challenge: string) -> Response
   val page = errors(401, "")
-  Response(401, "Unauthorized", page.headers, page.body, page.streamed).withHeader("WWW-Authenticate", challenge)
+  Response(401, "Unauthorized", page.headers, page.body, page.streamed).withHeader(
+    "WWW-Authenticate",
+    challenge,
+  )
 
 // A middleware (`bearer(verifier)(handler)`) that runs the
 // handler only for a request whose `Authorization: Bearer <token>` holds a token `verifier`
@@ -50,7 +63,12 @@ bearer(verifier: Verifier, errors: ErrorPage = plainError) -> @sendable (Handler
   next -> request -> answered(verifier, errors, next, request)
 
 // `request` answered by `next` where its bearer token verifies, refused otherwise.
-private answered(verifier: Verifier, errors: ErrorPage, next: Handler, request: ServerRequest) -> Response
+private answered(
+    verifier: Verifier,
+    errors: ErrorPage,
+    next: Handler,
+    request: ServerRequest,
+) -> Response
   val token = request.header("Authorization").flatMap(credentialsOf) match
     Some(t) -> t
     None -> return refused(errors, "Bearer")

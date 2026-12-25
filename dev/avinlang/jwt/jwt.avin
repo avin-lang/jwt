@@ -121,7 +121,7 @@ data Claims(
     expires: Option[Instant] = None,
     notBefore: Option[Instant] = None,
     issuedAt: Option[Instant] = None,
-    id: Option[string] = None
+    id: Option[string] = None,
 )
 
 // The names of the registered claims, as a token writes them.
@@ -134,7 +134,8 @@ data Token(header: Json, claims: Claims, payload: Json)
 impl Token
   // The payload decoded as a `C`, by `C`'s decoder: a type derived with `derives JsonDecoder` reads
   // the members its fields name and passes over the others, the registered claims among them.
-  custom[C: JsonDecoder]() -> Result[C, JwtError] = json.decode[C](payload.render).mapErr(e -> BadJson(Payload, e))
+  custom[C: JsonDecoder]() -> Result[C, JwtError] =
+    json.decode[C](payload.render).mapErr(e -> BadJson(Payload, e))
 
 // The greatest number of seconds from 1970 an `Instant` holds.
 private val maxSeconds: long = long.MaxValue / 1000000
@@ -143,17 +144,27 @@ private val maxSeconds: long = long.MaxValue / 1000000
 // a number or lies beyond what an instant holds.
 private instantOf(value: Json) -> Option[Instant] = value match
   Long(n) -> if -maxSeconds <= n <= maxSeconds then Some(epochSeconds(n)) else None
-  Real(x) -> if -real(maxSeconds) <= x <= real(maxSeconds) then Some(epochMicros(long(x * 1000000.0))) else None
+  Real(x) ->
+    if -real(maxSeconds) <= x <= real(maxSeconds)
+      Some(epochMicros(long(x * 1000000.0)))
+    else
+      None
   _ -> None
 
 // The payload's string claim `name`, `None` where it is absent.
-private stringClaim(payload: Json, name: string) -> Result[Option[string], JwtError] = payload.get(name) match
+private stringClaim(
+    payload: Json,
+    name: string,
+) -> Result[Option[string], JwtError] = payload.get(name) match
   None -> Ok(None)
   Some(Str(s)) -> Ok(Some(s))
   Some(_) -> Err(BadClaim(name))
 
 // The payload's time claim `name`, `None` where it is absent.
-private timeClaim(payload: Json, name: string) -> Result[Option[Instant], JwtError] = payload.get(name) match
+private timeClaim(
+    payload: Json,
+    name: string,
+) -> Result[Option[Instant], JwtError] = payload.get(name) match
   None -> Ok(None)
   Some(value) -> instantOf(value) match
     Some(at) -> Ok(Some(at))
@@ -173,17 +184,15 @@ private audienceClaim(payload: Json) -> Result[Vector[string], JwtError] = paylo
   Some(_) -> Err(BadClaim("aud"))
 
 // The registered claims a payload holds.
-private claimsOf(payload: Json) -> Result[Claims, JwtError] = Ok(
-  Claims(
-    stringClaim(payload, "iss")?,
-    stringClaim(payload, "sub")?,
-    audienceClaim(payload)?,
-    timeClaim(payload, "exp")?,
-    timeClaim(payload, "nbf")?,
-    timeClaim(payload, "iat")?,
-    stringClaim(payload, "jti")?
-  )
-)
+private claimsOf(payload: Json) -> Result[Claims, JwtError] = Ok(Claims(
+  stringClaim(payload, "iss")?,
+  stringClaim(payload, "sub")?,
+  audienceClaim(payload)?,
+  timeClaim(payload, "exp")?,
+  timeClaim(payload, "nbf")?,
+  timeClaim(payload, "iat")?,
+  stringClaim(payload, "jti")?,
+))
 
 // The JSON object a part writes; a member written twice is refused, so no reader of the token can
 // take a different one of the two than the verifier did.
@@ -202,7 +211,9 @@ private objectOf(segment: Segment, text: string) -> Result[Json, JwtError]
 // `key` checked against `algorithm`: RFC 7518 requires a key at least as long as the hash's output.
 private checkKey(key: Vector[byte], algorithm: Algorithm)
   if key.length < algorithm.minKeyBytes
-    fail(s"an ${algorithm.name} key of ${key.length} bytes: it is at least ${algorithm.minKeyBytes}")
+    fail(
+      s"an ${algorithm.name} key of ${key.length} bytes: it is at least ${algorithm.minKeyBytes}"
+    )
 
 // Makes tokens signed with `key` by `algorithm`. A key shorter than the algorithm's hash output, 32
 // bytes for `HS256` and 64 for `HS512`, traps as the signer is made.
@@ -223,7 +234,8 @@ class Signer(private val key: Vector[byte], val algorithm: Algorithm = HS256): S
       Ok(Obj(extra)) -> extra
       _ -> fail("custom claims are encoded as a JSON object")
     for (name, value) in extra
-      if members.exists(m -> m.0 == name) then fail(s"the claim `$name` is set by both the claims and the custom claims")
+      if members.exists(m -> m.0 == name)
+        fail(s"the claim `$name` is set by both the claims and the custom claims")
       members.addOne((name, value))
     signed(members.toVector)
 
@@ -239,7 +251,8 @@ class Signer(private val key: Vector[byte], val algorithm: Algorithm = HS256): S
     if claims.issuer is Some(s) then out.addOne(("iss", Json.str(s)))
     if claims.subject is Some(s) then out.addOne(("sub", Json.str(s)))
     if claims.audience.length == 1 then out.addOne(("aud", Json.str(claims.audience(0))))
-    elif claims.audience.length > 1 then out.addOne(("aud", Arr(claims.audience.map(a -> Json.str(a)))))
+    elif claims.audience.length > 1
+      out.addOne(("aud", Arr(claims.audience.map(a -> Json.str(a)))))
     if claims.expires is Some(t) then out.addOne(("exp", Json.num(t.epochSeconds)))
     if claims.notBefore is Some(t) then out.addOne(("nbf", Json.num(t.epochSeconds)))
     if claims.issuedAt is Some(t) then out.addOne(("iat", Json.num(t.epochSeconds)))
@@ -260,7 +273,7 @@ class Verifier(
     val audience: Option[string] = None,
     val leeway: Duration = seconds(0),
     val requireExpiry: bool = true,
-    private val clock: @sendable () -> Instant = now
+    private val clock: @sendable () -> Instant = now,
 ): Sendable
   if algorithms.isEmpty then fail("a verifier accepts at least one algorithm")
   for a in algorithms
@@ -272,7 +285,8 @@ class Verifier(
   // signature is wrong is ever looked at.
   verify(text: string) -> Result[Token, JwtError]
     val parts = text.split(".")
-    if parts.length != 3 then return Err(Malformed(s"a token is three parts joined by `.`, and this has ${parts.length}"))
+    if parts.length != 3
+      return Err(Malformed(s"a token is three parts joined by `.`, and this has ${parts.length}"))
     val header = objectOf(Header, parts(0))?
     val alg = header.get("alg") match
       Some(Str(name)) -> name
@@ -281,9 +295,11 @@ class Verifier(
     val algorithm = algorithmNamed(alg) match
       Some(a) if algorithms.contains(a) -> a
       _ -> return Err(UnsupportedAlgorithm(alg))
-    if header.has("crit") then return Err(Malformed("the header's `crit` names extensions this verifier does not know"))
+    if header.has("crit")
+      return Err(Malformed("the header's `crit` names extensions this verifier does not know"))
     val signature = fromBase64Url(parts(2)).mapErr(e -> BadBase64(Signature, e))?
-    if not constantTimeEquals(algorithm.mac(key, parts(0) + "." + parts(1)), signature) then return Err(BadSignature)
+    if not constantTimeEquals(algorithm.mac(key, parts(0) + "." + parts(1)), signature)
+      return Err(BadSignature)
     val payload = objectOf(Payload, parts(1))?
     val claims = claimsOf(payload)?
     checked(claims)?
@@ -303,6 +319,7 @@ class Verifier(
     if issuer is Some(want)
       if claims.issuer != Some(want) then return Err(WrongIssuer(claims.issuer))
     audience match
-      Some(want) -> if not claims.audience.contains(want) then return Err(WrongAudience(claims.audience))
+      Some(want) ->
+        if not claims.audience.contains(want) then return Err(WrongAudience(claims.audience))
       None -> if claims.audience.nonEmpty then return Err(WrongAudience(claims.audience))
     Ok(())

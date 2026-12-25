@@ -13,31 +13,54 @@ val readmeSecret: Vector[byte] = "a secret of at least thirty-two bytes".bytes
 
 @test("the README's first example: a token signed for an hour verifies now")
 readmeFirst()
-  val token = Signer(readmeSecret).sign(Claims(subject = Some("ada"), expires = Some(now() + hours(1))))
+  val token =
+    Signer(readmeSecret).sign(Claims(subject = Some("ada"), expires = Some(now() + hours(1))))
   assertEq(Verifier(readmeSecret).verify(token).map(t -> t.claims.subject), Ok(Some("ada")))
 
 @test("the README's checks: before exp, at it, with leeway, and for another audience")
 readmeChecks()
-  val token = Signer(readmeSecret).sign(Claims(audience = ["api"], expires = Some(epochSeconds(1000))))
-  val at = (n: long) -> Verifier(readmeSecret, audience = Some("api"), clock = () -> epochSeconds(n))
+  val token =
+    Signer(readmeSecret).sign(Claims(audience = ["api"], expires = Some(epochSeconds(1000))))
+  val at = (n: long) -> Verifier(
+    readmeSecret,
+    audience = Some("api"),
+    clock = () -> epochSeconds(n),
+  )
   assert(at(999).verify(token).isOk)
   assertEq(at(1000).verify(token).err, Some(Expired(epochSeconds(1000))))
-  assertEq(at(1000).verify(token).err.map(e -> e.toString), Some("the token expired at 1970-01-01T00:16:40Z"))
-  val late = Verifier(readmeSecret, audience = Some("api"), leeway = seconds(30), clock = () -> epochSeconds(1020))
+  assertEq(
+    at(1000).verify(token).err.map(e -> e.toString),
+    Some("the token expired at 1970-01-01T00:16:40Z"),
+  )
+  val late = Verifier(
+    readmeSecret,
+    audience = Some("api"),
+    leeway = seconds(30),
+    clock = () -> epochSeconds(1020),
+  )
   assert(late.verify(token).isOk)
   val web = Verifier(readmeSecret, audience = Some("web"), clock = () -> epochSeconds(999))
   assertEq(web.verify(token).err, Some(WrongAudience(["api"])))
 
 data ReadmeSession(
     sub: string,
-    @JsonKey("https://example.com/roles") roles: Vector[string]
+    @JsonKey("https://example.com/roles") roles: Vector[string],
 ) derives JsonEncoder, JsonDecoder
 
 @test("the README's own claims: signed with a type and verified as it")
 readmeCustom()
-  val token = Signer(readmeSecret).sign(Claims(expires = Some(now() + hours(1))), ReadmeSession("ada", ["admin"]))
-  assertEq(Verifier(readmeSecret).verifyAs[ReadmeSession](token), Ok(ReadmeSession("ada", ["admin"])))
-  assertEq(Verifier(readmeSecret).verifyAs[ReadmeSession](token).toString, "Ok(ReadmeSession(ada, [admin]))")
+  val token = Signer(readmeSecret).sign(
+    Claims(expires = Some(now() + hours(1))),
+    ReadmeSession("ada", ["admin"]),
+  )
+  assertEq(
+    Verifier(readmeSecret).verifyAs[ReadmeSession](token),
+    Ok(ReadmeSession("ada", ["admin"])),
+  )
+  assertEq(
+    Verifier(readmeSecret).verifyAs[ReadmeSession](token).toString,
+    "Ok(ReadmeSession(ada, [admin]))",
+  )
 
 readmeMe(r: ServerRequest) -> Response = r.value[Token]() match
   Some(t) -> Response.text(200, s"hello, ${t.claims.subject.get}")
